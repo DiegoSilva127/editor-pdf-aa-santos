@@ -86,7 +86,7 @@ def _github_api_json(url: str, token: str, method: str = "GET", body: dict | Non
             **({"Content-Type": "application/json"} if data is not None else {}),
         },
     )
-    with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context()) as resp:
+    with urllib.request.urlopen(req, timeout=90, context=ssl.create_default_context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

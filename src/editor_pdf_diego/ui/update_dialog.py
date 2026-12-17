@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -43,7 +43,7 @@ class UpdateCheckThread(QThread):
 
     def run(self) -> None:
         try:
-            info = check_for_updates(current_version=APP_VERSION, repo=self._repo, timeout=6.0)
+            info = check_for_updates(current_version=APP_VERSION, repo=self._repo, timeout=15.0)
             if info is not None:
                 self.update_found.emit(info)
             else:
@@ -156,7 +156,7 @@ class UpdateAvailableDialog(QDialog):
 
         self.notes_box = QTextEdit()
         self.notes_box.setReadOnly(True)
-        self.notes_box.setPlainText(info.release_notes or "Melhorias gerais e correções.")
+        self.notes_box.setMarkdown(info.release_notes or "Melhorias gerais e correções.")
         self.notes_box.setMinimumHeight(130)
         self.notes_box.setMaximumHeight(220)
         lay.addWidget(self.notes_box)
@@ -189,11 +189,6 @@ class UpdateAvailableDialog(QDialog):
         self.btn_skip.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_skip.clicked.connect(self._on_skip)
 
-        self.btn_open_web = QPushButton("Ver no GitHub")
-        self.btn_open_web.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_open_web.clicked.connect(self._open_release_page)
-        self.btn_open_web.setVisible(bool(info.html_url))
-
         self.btn_later = QPushButton("Lembrar depois")
         self.btn_later.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_later.clicked.connect(self._on_later_or_cancel)
@@ -203,20 +198,13 @@ class UpdateAvailableDialog(QDialog):
         self.btn_install.setMinimumHeight(34)
         self.btn_install.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_install.clicked.connect(self._start_download)
-
-        if not info.installer_url:
-            self.btn_install.setText("Abrir Página de Download")
+        self.btn_install.setEnabled(bool(info.installer_url))
 
         btn_row.addWidget(self.btn_skip)
-        btn_row.addWidget(self.btn_open_web)
         btn_row.addStretch(1)
         btn_row.addWidget(self.btn_later)
         btn_row.addWidget(self.btn_install)
         lay.addLayout(btn_row)
-
-    def _open_release_page(self) -> None:
-        if self.info.html_url:
-            QDesktopServices.openUrl(QUrl(self.info.html_url))
 
     def _on_skip(self) -> None:
         self.user_choice = self.RESULT_SKIP
@@ -233,8 +221,11 @@ class UpdateAvailableDialog(QDialog):
 
     def _start_download(self) -> None:
         if not self.info.installer_url:
-            self._open_release_page()
-            self.reject()
+            QMessageBox.information(
+                self,
+                f"Atualização — {APP_NAME}",
+                "O arquivo instalador desta versão ainda não está disponível para download.",
+            )
             return
 
         self.btn_install.setEnabled(False)

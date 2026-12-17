@@ -14,6 +14,8 @@ from editor_pdf_diego import GITHUB_OWNER, GITHUB_REPO, GITHUB_REPO_FULL
 from editor_pdf_diego.core.update_engine import (
     UpdateCheckError,
     UpdateInfo,
+    _build_ssl_context,
+    _build_update_info_from_web_tag,
     download_update_installer,
     format_bytes,
     is_newer_version,
@@ -28,6 +30,22 @@ def test_version_parsing_and_comparison():
     assert GITHUB_OWNER == "DiegoSilva127"
     assert GITHUB_REPO == "editor-pdf-aa-santos"
     assert GITHUB_REPO_FULL == "DiegoSilva127/editor-pdf-aa-santos"
+
+    # Garante que VERIFY_X509_STRICT foi desativado para compatibilidade com PCs corporativos Windows
+    import ssl as _ssl
+
+    ctx = _build_ssl_context()
+    strict_flag = getattr(_ssl, "VERIFY_X509_STRICT", 0)
+    if strict_flag:
+        assert (ctx.verify_flags & strict_flag) == 0
+
+    # Testa fallback web sem limite de API
+    web_info = _build_update_info_from_web_tag(GITHUB_REPO_FULL, "v1.0.5", "1.0.0")
+    assert web_info is not None
+    assert web_info.version == "1.0.5"
+    assert web_info.installer_url.endswith("/releases/download/v1.0.5/Instalador_Editor_PDF_AA_Santos_v1.0.5.exe")
+    assert web_info.sha256_url.endswith(".sha256")
+    assert _build_update_info_from_web_tag(GITHUB_REPO_FULL, "v1.0.0", "1.0.0") is None
 
     assert parse_version("v1.0.0") == (1, 0, 0)
     assert parse_version("1.10.2") == (1, 10, 2)
@@ -136,7 +154,8 @@ def test_update_available_dialog_ui_smoke(qtbot):
     )
     dlg = UpdateAvailableDialog(info, theme_name="light")
     qtbot.addWidget(dlg)
-    assert "1.1.0" in dlg.notes_box.toPlainText() or "Novo parser" in dlg.notes_box.toPlainText()
+    assert not hasattr(dlg, "btn_open_web")
+    assert "Novo parser" in dlg.notes_box.toPlainText()
     assert dlg.btn_install.isEnabled() is True
     dlg._on_skip()
     assert dlg.user_choice == UpdateAvailableDialog.RESULT_SKIP

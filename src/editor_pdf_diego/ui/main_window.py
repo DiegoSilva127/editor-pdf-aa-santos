@@ -2370,7 +2370,7 @@ class MainWindow(QMainWindow):
 
         self._update_manual = manual
         if manual:
-            self._set_status("Verificando atualizações no GitHub...")
+            self._set_status("Verificando atualizações...")
 
         repo = self.settings.github_repo.strip() or GITHUB_REPO_FULL
         th = UpdateCheckThread(repo=repo, parent=self)
@@ -2383,7 +2383,7 @@ class MainWindow(QMainWindow):
     def _on_update_found(self, info: UpdateInfo) -> None:
         if not self._update_manual and self.settings.skipped_update_version == info.version:
             return
-        self._set_status(f"Nova versão v{info.version} disponível no GitHub!")
+        self._set_status(f"Nova versão v{info.version} disponível!")
         dlg = UpdateAvailableDialog(info, theme_name=self.settings.theme, parent=self)
         dlg.exec()
 

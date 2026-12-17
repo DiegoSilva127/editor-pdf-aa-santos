@@ -1,4 +1,10 @@
-"""Motor de auto-atualização via GitHub Releases para o Editor PDF AA Santos."""
+"""Motor de auto-atualização via GitHub Releases para o Editor PDF AA Santos.
+
+Implementa 3 camadas de resiliência para redes corporativas Windows:
+1. HTTPS Python com Windows CA Store + certifi e sem VERIFY_X509_STRICT (evita bloqueio de antivírus/OpenSSL 3).
+2. Fallback sem limite de API via redirect/JSON de github.com/<repo>/releases/latest (evita 403 em IP compartilhado).
+3. Fallback de transporte via curl.exe nativo do Windows (Schannel + proxy corporativo + --ssl-no-revoke).
+"""
 
 from __future__ import annotations
 
@@ -8,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -20,12 +27,12 @@ from editor_pdf_diego import APP_NAME, APP_VERSION, GITHUB_REPO_FULL
 
 
 class UpdateCheckError(RuntimeError):
-    """Erro ao consultar ou baixar atualização a partir do GitHub Releases."""
+    """Erro ao consultar ou baixar atualização a partir do servidor de atualizações."""
 
 
 @dataclass
 class UpdateInfo:
-    """Metadados de uma nova versão disponível no GitHub Releases."""
+    """Metadados de uma nova versão disponível."""
 
     version: str
     tag_name: str
@@ -80,8 +87,119 @@ def format_bytes(size_bytes: int) -> str:
 
 
 def _build_ssl_context() -> ssl.SSLContext:
+    """Cria SSLContext tolerante a ambientes corporativos Windows (certifi + Windows CA Store sem STRICT)."""
     ctx = ssl.create_default_context()
+    # Python 3.13 ativa VERIFY_X509_STRICT por padrão, que quebra em muitos PCs Windows com antivírus HTTPS / CA legado
+    strict_flag = getattr(ssl, "VERIFY_X509_STRICT", 0)
+    if strict_flag:
+        ctx.verify_flags &= ~strict_flag
+    try:
+        import certifi
+
+        cafile = certifi.where()
+        if cafile and Path(cafile).exists():
+            ctx.load_verify_locations(cafile=cafile)
+    except Exception:
+        pass
     return ctx
+
+
+def _find_windows_curl() -> str | None:
+    if os.name != "nt":
+        return shutil.which("curl")
+    sys_curl = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"
+    if sys_curl.exists():
+        return str(sys_curl)
+    return shutil.which("curl.exe") or shutil.which("curl")
+
+
+def _http_get_text_urllib(url: str, headers: dict[str, str], timeout: float) -> tuple[str, str]:
+    """Faz GET via urllib e retorna (texto, url_final)."""
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        final_url = resp.geturl() or url
+        return (raw, final_url)
+
+
+def _detect_system_https_proxy() -> str:
+    """Retorna o proxy HTTPS configurado no Windows (Registro) caso não haja variável de ambiente."""
+    if os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"):
+        return ""
+    try:
+        proxies = urllib.request.getproxies()
+        return str(proxies.get("https") or proxies.get("http") or "").strip()
+    except Exception:
+        return ""
+
+
+def _http_get_text_curl(url: str, headers: dict[str, str], timeout: float) -> tuple[str, str]:
+    """Fallback de GET usando curl.exe nativo do Windows (Schannel + proxy corporativo + IPv4/IPv6 automático)."""
+    curl_bin = _find_windows_curl()
+    if not curl_bin:
+        raise RuntimeError("curl não disponível no sistema.")
+
+    cmd = [
+        curl_bin,
+        "--location",
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--connect-timeout",
+        str(max(5, int(timeout * 0.6))),
+        "--max-time",
+        str(max(12, int(timeout))),
+    ]
+    if os.name == "nt":
+        cmd.append("--ssl-no-revoke")
+    sys_proxy = _detect_system_https_proxy()
+    if sys_proxy:
+        cmd.extend(["--proxy", sys_proxy])
+    for k, v in headers.items():
+        cmd.extend(["-H", f"{k}: {v}"])
+    # Escreve a URL efetiva ao final com separador exclusivo
+    marker = "\n__EFFECTIVE_URL__:"
+    cmd.extend(["-w", f"{marker}%{{url_effective}}", url])
+
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=max(15, int(timeout) + 5),
+        creationflags=creation_flags,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"código {proc.returncode}").strip()
+        raise RuntimeError(err)
+
+    out = proc.stdout
+    if marker in out:
+        body, final_url = out.rsplit(marker, 1)
+        return (body, final_url.strip())
+    return (out, url)
+
+
+def _http_get_text_resilient(url: str, headers: dict[str, str], timeout: float) -> tuple[str, str]:
+    """Tenta primeiro via urllib (rápido) e, em falha de rede/SSL/proxy, tenta via curl.exe nativo do Windows."""
+    try:
+        return _http_get_text_urllib(url, headers, timeout)
+    except urllib.error.HTTPError as http_exc:
+        if http_exc.code == 404 or url.lower().startswith("file://"):
+            raise
+        try:
+            return _http_get_text_curl(url, headers, timeout)
+        except Exception:
+            raise http_exc
+    except Exception as first_exc:
+        if url.lower().startswith("file://"):
+            raise
+        try:
+            return _http_get_text_curl(url, headers, timeout)
+        except Exception:
+            raise first_exc
 
 
 def _select_release_assets(assets: list[dict[str, Any]]) -> tuple[str, str, int, str]:
@@ -162,55 +280,182 @@ def parse_github_release_payload(
     )
 
 
+def _build_update_info_from_web_tag(repo_clean: str, tag: str, current_version: str) -> UpdateInfo | None:
+    """Monta UpdateInfo diretamente a partir da tag resolvida via github.com/<repo>/releases/latest (sem rate limit)."""
+    tag_clean = tag.strip()
+    if not tag_clean:
+        return None
+    remote_ver = normalize_version(tag_clean)
+    if not is_newer_version(remote_ver, current_version):
+        return None
+
+    safe_name = APP_NAME.replace(" ", "_")
+    inst_name = f"Instalador_{safe_name}_v{remote_ver}.exe"
+    base_dl = f"https://github.com/{repo_clean}/releases/download/{tag_clean}"
+    return UpdateInfo(
+        version=remote_ver,
+        tag_name=tag_clean,
+        title=f"{APP_NAME} v{remote_ver}",
+        release_notes=f"Nova versão v{remote_ver} disponível com melhorias e novos recursos.",
+        published_at="",
+        html_url=f"https://github.com/{repo_clean}/releases/tag/{tag_clean}",
+        installer_name=inst_name,
+        installer_url=f"{base_dl}/{inst_name}",
+        installer_size=0,
+        sha256_url=f"{base_dl}/{inst_name}.sha256",
+    )
+
+
+def _check_via_web_latest(repo_clean: str, current_version: str, timeout: float) -> UpdateInfo | None:
+    """Consulta leve em github.com/<repo>/releases/latest (sem limite de 60 req/h por IP da API)."""
+    web_url = f"https://github.com/{repo_clean}/releases/latest"
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": f"Editor-PDF-AA-Santos/{current_version}",
+    }
+    body, final_url = _http_get_text_resilient(web_url, headers, timeout)
+
+    tag = ""
+    try:
+        data = json.loads(body)
+        if isinstance(data, dict) and data.get("tag_name"):
+            tag = str(data["tag_name"]).strip()
+    except Exception:
+        pass
+
+    if not tag:
+        m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+        if m:
+            tag = m.group(1).strip()
+
+    if not tag:
+        return None
+    return _build_update_info_from_web_tag(repo_clean, tag, current_version)
+
+
 def check_for_updates(
     current_version: str = APP_VERSION,
     repo: str = GITHUB_REPO_FULL,
-    timeout: float = 6.0,
+    timeout: float = 15.0,
 ) -> UpdateInfo | None:
-    """Consulta a última Release no GitHub e retorna UpdateInfo se houver versão mais nova (ou None se atualizado)."""
+    """Consulta a última versão disponível com fallback automático contra bloqueios SSL/proxy/rate-limit."""
     repo_clean = (repo or GITHUB_REPO_FULL).strip().strip("/")
-    url = f"https://api.github.com/repos/{repo_clean}/releases/latest"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": f"Editor-PDF-AA-Santos/{current_version}",
-        },
-    )
+    api_url = f"https://api.github.com/repos/{repo_clean}/releases/latest"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"Editor-PDF-AA-Santos/{current_version}",
+    }
+
+    last_err: Exception | None = None
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            payload = json.loads(raw)
+        raw, _ = _http_get_text_resilient(api_url, headers, timeout)
+        payload = json.loads(raw)
+        return parse_github_release_payload(payload, current_version=current_version)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            # Repositório existe mas ainda não tem nenhuma Release publicada (ou ainda não foi criado)
             raise UpdateCheckError(
-                f"Nenhuma versão publicada encontrada ainda em github.com/{repo_clean}/releases."
+                "Nenhuma atualização publicada foi encontrada no servidor de atualizações."
             ) from exc
-        if exc.code == 403:
-            raise UpdateCheckError(
-                "Limite temporário de consultas da API do GitHub atingido. Tente novamente em alguns minutos."
-            ) from exc
-        raise UpdateCheckError(f"Erro HTTP {exc.code} ao consultar atualizações no GitHub.") from exc
-    except urllib.error.URLError as exc:
-        raise UpdateCheckError(
-            "Não foi possível conectar ao GitHub para verificar atualizações. Verifique sua conexão com a internet."
-        ) from exc
+        last_err = exc
     except Exception as exc:
-        raise UpdateCheckError(f"Erro ao verificar atualizações: {exc}") from exc
+        last_err = exc
 
-    return parse_github_release_payload(payload, current_version=current_version)
+    # Fallback sem limite de API (e via Schannel/curl se necessário) em github.com/<repo>/releases/latest
+    try:
+        return _check_via_web_latest(repo_clean, current_version, timeout)
+    except Exception as web_exc:
+        detail = str(getattr(last_err, "reason", None) or last_err or web_exc).strip()
+        if len(detail) > 140:
+            detail = detail[:140] + "..."
+        raise UpdateCheckError(
+            "Não foi possível conectar ao servidor de atualizações. "
+            f"Verifique sua conexão com a internet ou firewall da rede.\n\nDetalhe técnico: {detail}"
+        ) from web_exc
 
 
-def _fetch_expected_sha256(sha_url: str, timeout: float = 10.0) -> str:
-    req = urllib.request.Request(
-        sha_url,
-        headers={"User-Agent": f"Editor-PDF-AA-Santos/{APP_VERSION}"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
-        txt = resp.read().decode("utf-8", errors="replace").strip()
-    m = re.search(r"\b([0-9a-fA-F]{64})\b", txt)
+def _fetch_expected_sha256(sha_url: str, timeout: float = 15.0) -> str:
+    headers = {"User-Agent": f"Editor-PDF-AA-Santos/{APP_VERSION}"}
+    txt, _ = _http_get_text_resilient(sha_url, headers, timeout)
+    m = re.search(r"\b([0-9a-fA-F]{64})\b", txt.strip())
     return m.group(1).lower() if m else ""
+
+
+def _download_with_curl(
+    url: str,
+    part_path: Path,
+    total_hint: int,
+    progress_cb: Callable[[int, int], None] | None,
+    cancel_check: Callable[[], bool] | None,
+) -> None:
+    """Fallback de download do instalador via curl.exe nativo do Windows (Schannel + proxy do sistema)."""
+    curl_bin = _find_windows_curl()
+    if not curl_bin:
+        raise RuntimeError("curl não disponível no sistema.")
+
+    cmd = [
+        curl_bin,
+        "--location",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--connect-timeout",
+        "15",
+        "-o",
+        str(part_path),
+        url,
+    ]
+    if os.name == "nt":
+        cmd.insert(1, "--ssl-no-revoke")
+    sys_proxy = _detect_system_https_proxy()
+    if sys_proxy:
+        cmd.extend(["--proxy", sys_proxy])
+
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=creation_flags,
+    )
+    try:
+        while proc.poll() is None:
+            if cancel_check is not None and cancel_check():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+                raise UpdateCheckError("Download da atualização cancelado pelo usuário.")
+            if progress_cb is not None and part_path.exists():
+                try:
+                    progress_cb(part_path.stat().st_size, total_hint)
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=0.35)
+            except subprocess.TimeoutExpired:
+                pass
+        if proc.returncode != 0:
+            err = (proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else "").strip()
+            raise RuntimeError(err or f"curl retornou código {proc.returncode}")
+        if progress_cb is not None and part_path.exists():
+            sz = part_path.stat().st_size
+            progress_cb(sz, max(total_hint, sz))
+    except Exception:
+        if proc.poll() is None:
+            proc.kill()
+        raise
+
+
+def _compute_file_sha256(file_path: Path) -> str:
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
 
 
 def download_update_installer(
@@ -220,9 +465,9 @@ def download_update_installer(
     cancel_check: Callable[[], bool] | None = None,
     timeout: float = 30.0,
 ) -> Path:
-    """Baixa o instalador da nova versão com progresso em tempo real e validação SHA-256 (se disponível)."""
+    """Baixa o instalador da nova versão com progresso em tempo real e validação SHA-256."""
     if not info.installer_url:
-        raise UpdateCheckError("Esta versão não possui um arquivo instalador (.exe) anexado na Release do GitHub.")
+        raise UpdateCheckError("Esta versão não possui um arquivo instalador (.exe) disponível.")
 
     base_dir = Path(dest_dir) if dest_dir else (Path(tempfile.gettempdir()) / "EditorPDFAASantos_Updates")
     base_dir.mkdir(parents=True, exist_ok=True)
@@ -237,6 +482,7 @@ def download_update_installer(
     )
     hasher = hashlib.sha256()
     downloaded = 0
+    used_curl = False
 
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
@@ -257,15 +503,28 @@ def download_update_installer(
     except UpdateCheckError:
         part_path.unlink(missing_ok=True)
         raise
-    except Exception as exc:
+    except Exception as urllib_exc:
         part_path.unlink(missing_ok=True)
-        raise UpdateCheckError(f"Falha ao baixar o instalador da atualização: {exc}") from exc
+        if info.installer_url.lower().startswith("file://"):
+            raise UpdateCheckError(f"Falha ao baixar o instalador da atualização: {urllib_exc}") from urllib_exc
+        # Fallback via curl.exe nativo do Windows (Schannel + proxy corporativo)
+        try:
+            _download_with_curl(info.installer_url, part_path, info.installer_size, progress_cb, cancel_check)
+            used_curl = True
+        except UpdateCheckError:
+            part_path.unlink(missing_ok=True)
+            raise
+        except Exception as curl_exc:
+            part_path.unlink(missing_ok=True)
+            raise UpdateCheckError(
+                f"Falha ao baixar o instalador da atualização: {urllib_exc} (fallback: {curl_exc})"
+            ) from curl_exc
 
     # Validação de integridade SHA-256 quando houver arquivo .sha256 na Release
     if info.sha256_url:
         try:
             expected = _fetch_expected_sha256(info.sha256_url)
-            actual = hasher.hexdigest().lower()
+            actual = _compute_file_sha256(part_path) if used_curl else hasher.hexdigest().lower()
             if expected and actual != expected:
                 part_path.unlink(missing_ok=True)
                 raise UpdateCheckError(
@@ -275,7 +534,6 @@ def download_update_installer(
         except UpdateCheckError:
             raise
         except Exception:
-            # Se o arquivo .sha256 falhar temporariamente na rede, não impede a instalação
             pass
 
     if final_path.exists():

@@ -1369,7 +1369,7 @@ class PreferencesDialog(QDialog):
         self.ocr_dpi.setRange(150, 400)
         self.ocr_dpi.setValue(settings.ocr_dpi)
 
-        self.chk_auto_update = QCheckBox("Verificar atualizações automaticamente ao iniciar (GitHub)")
+        self.chk_auto_update = QCheckBox("Verificar atualizações automaticamente ao iniciar")
         self.chk_auto_update.setChecked(bool(settings.auto_check_updates))
 
         form.addRow("Tema:", self.theme_cb)
@@ -1451,10 +1451,6 @@ class AboutDialog(QDialog):
         desc = QLabel(f"{APP_DESCRIPTION}\n\n{APP_LICENSE}")
         desc.setWordWrap(True)
         lay.addWidget(desc)
-
-        repo_lbl = QLabel(f'Atualizações oficiais: <a href="{GITHUB_REPO_URL}">{GITHUB_REPO_URL}</a>')
-        repo_lbl.setOpenExternalLinks(True)
-        lay.addWidget(repo_lbl)
 
         stack = QLabel(
             "Construído 100% com código-fonte original e bibliotecas open-source:\n"
