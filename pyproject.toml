@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "editor-pdf-diego"
-version = "1.0.2"
+version = "1.0.3"
 description = "Editor de PDF do Diego — Suíte completa, local e ilimitada para visualização, edição, anotação, OCR, formulários, conversão, segurança e lote em PDF."
 readme = "README.md"
 requires-python = ">=3.11"
