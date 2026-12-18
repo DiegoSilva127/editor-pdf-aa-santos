@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QTextOption,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -75,6 +76,7 @@ class _InlinePdfTextEditor(QWidget):
         raw_font_name: str = "",
         source_font_xref: int = 0,
         recovered_via_ocr: bool = False,
+        cell_rect: tuple[float, float, float, float] | None = None,
         min_box_w: int = 180,
         min_box_h: int = 34,
         parent: QWidget | None = None,
@@ -92,8 +94,9 @@ class _InlinePdfTextEditor(QWidget):
         self._line_height = line_height
         self._first_line_indent = first_line_indent
         self._recovered_via_ocr = recovered_via_ocr
+        self._cell_rect = cell_rect
         self._user_changed_font = False
-        self._font_size_pt = max(6.0, min(96.0, float(font_size_pt)))
+        self._font_size_pt = max(4.0, min(144.0, float(font_size_pt)))
         self._scale = max(0.3, float(scale))
         self._color = QColor(
             max(0, min(255, int(color_rgb[0] * 255))),
@@ -136,12 +139,13 @@ class _InlinePdfTextEditor(QWidget):
 
         btn_sm = QPushButton("A-")
         btn_sm.setToolTip("Diminuir fonte")
-        btn_sm.clicked.connect(lambda: self._adjust_size(-1.0))
-        self.lbl_size = QLabel(f"{self._font_size_pt:.0f}pt")
+        btn_sm.clicked.connect(lambda: self._adjust_size(-0.5))
+        size_txt = f"{self._font_size_pt:.1f}pt" if abs(self._font_size_pt - round(self._font_size_pt)) >= 0.05 else f"{self._font_size_pt:.0f}pt"
+        self.lbl_size = QLabel(size_txt)
         self.lbl_size.setStyleSheet("color:#CBD5E1; font-size:8.5pt; padding:0 3px; border:none; background:transparent;")
         btn_lg = QPushButton("A+")
         btn_lg.setToolTip("Aumentar fonte")
-        btn_lg.clicked.connect(lambda: self._adjust_size(1.0))
+        btn_lg.clicked.connect(lambda: self._adjust_size(0.5))
         tb.addWidget(btn_sm)
         tb.addWidget(self.lbl_size)
         tb.addWidget(btn_lg)
@@ -242,14 +246,36 @@ class _InlinePdfTextEditor(QWidget):
         self._sync_editor_style()
 
     def _adjust_size(self, delta: float) -> None:
-        self._font_size_pt = max(6.0, min(96.0, self._font_size_pt + delta))
-        self.lbl_size.setText(f"{self._font_size_pt:.0f}pt")
+        self._font_size_pt = max(4.0, min(144.0, round(self._font_size_pt + delta, 1)))
+        size_txt = f"{self._font_size_pt:.1f}pt" if abs(self._font_size_pt - round(self._font_size_pt)) >= 0.05 else f"{self._font_size_pt:.0f}pt"
+        self.lbl_size.setText(size_txt)
         self._sync_editor_style()
         self._auto_resize_height()
 
     def _cycle_align(self) -> None:
         self._align_idx = (self._align_idx + 1) % len(self.ALIGNS)
         self.btn_align.setText(self.ALIGNS[self._align_idx][1])
+        self._sync_editor_alignment()
+
+    def _sync_editor_alignment(self) -> None:
+        align_key = self.ALIGNS[self._align_idx][0]
+        qt_align = {
+            "left": Qt.AlignmentFlag.AlignLeft,
+            "center": Qt.AlignmentFlag.AlignHCenter,
+            "right": Qt.AlignmentFlag.AlignRight,
+            "justify": Qt.AlignmentFlag.AlignJustify,
+        }.get(align_key, Qt.AlignmentFlag.AlignLeft)
+        opt = self.editor.document().defaultTextOption()
+        opt.setAlignment(qt_align)
+        self.editor.document().setDefaultTextOption(opt)
+        cursor = self.editor.textCursor()
+        pos = cursor.position()
+        cursor.select(cursor.SelectionType.Document)
+        bf = cursor.blockFormat()
+        bf.setAlignment(qt_align)
+        cursor.setBlockFormat(bf)
+        cursor.setPosition(pos)
+        self.editor.setTextCursor(cursor)
 
     def _pick_color(self) -> None:
         c = QColorDialog.getColor(self._color, self, "Cor do Texto")
@@ -271,6 +297,7 @@ class _InlinePdfTextEditor(QWidget):
         f.setUnderline(self._underline)
         f.setStrikeOut(self._strikeout)
         self.editor.setFont(f)
+        self._sync_editor_alignment()
 
         # Sempre mantém fundo claro estilo papel PDF sobre a página, mesmo no tema escuro!
         self.editor.setStyleSheet(
@@ -329,6 +356,7 @@ class _InlinePdfTextEditor(QWidget):
             "raw_font_name": self._raw_font_name,
             "source_font_xref": self._source_font_xref,
             "use_embedded_font": can_use_embedded,
+            "cell_rect": self._cell_rect,
         }
 
     def commit(self) -> None:
@@ -450,6 +478,7 @@ class PDFCanvasView(QGraphicsView):
         raw_font_name: str = "",
         source_font_xref: int = 0,
         recovered_via_ocr: bool = False,
+        cell_rect: tuple[float, float, float, float] | None = None,
     ) -> bool:
         """Abre edição direta inline sobre a página PDF (sem janela popup)."""
         self.cancel_inline_text_edit()
@@ -479,6 +508,7 @@ class PDFCanvasView(QGraphicsView):
             raw_font_name=raw_font_name,
             source_font_xref=source_font_xref,
             recovered_via_ocr=recovered_via_ocr,
+            cell_rect=cell_rect,
             min_box_w=min_w,
             min_box_h=min_h,
         )
@@ -487,8 +517,12 @@ class PDFCanvasView(QGraphicsView):
 
         proxy = self._scene.addWidget(widget)
         proxy.setZValue(500)
-        # Posiciona a caixa de texto exatamente sobre o bloco, com a barra flutuante 33px acima
-        pos_x = min(sr.left() - 2, page_info.scene_rect.right() - widget.width() + 20)
+        # Posiciona a caixa de texto exatamente sobre o bloco, ancorada à direita quando o campo é alinhado à direita
+        if align == "right":
+            pos_x = sr.right() + 6 - widget.width()
+        else:
+            pos_x = sr.left() - 2
+        pos_x = min(pos_x, page_info.scene_rect.right() - widget.width() + 20)
         pos_x = max(page_info.scene_rect.left() - 10, pos_x)
         pos_y = sr.top() - 33
         proxy.setPos(pos_x, pos_y)
@@ -830,11 +864,52 @@ class PDFCanvasView(QGraphicsView):
 
         if self.active_tool == "edit_text":
             blocks = self._text_block_cache.get(page_info.page_index, [])
+            px, py = pdf_pt
+            # 1) Clique exatamente dentro da caixa do texto (menor área vence em tabelas densas)
+            exact_hits = [
+                blk for blk in blocks
+                if blk.rect[0] <= px <= blk.rect[2] and blk.rect[1] <= py <= blk.rect[3]
+            ]
+            if exact_hits:
+                best = min(exact_hits, key=lambda b: (b.rect[2] - b.rect[0]) * (b.rect[3] - b.rect[1]))
+                self.text_block_clicked.emit(page_info.page_index, best)
+                return
+
+            # 2) Clique dentro da mesma célula de tabela de um campo (ex.: espaço vazio à esquerda de "0,00")
+            cell_hits = [
+                blk for blk in blocks
+                if blk.cell_rect is not None
+                and blk.cell_rect[0] <= px <= blk.cell_rect[2]
+                and blk.cell_rect[1] <= py <= blk.cell_rect[3]
+            ]
+            if cell_hits:
+                def _dist_to_rect(b: edit_engine.EditableTextBlock) -> float:
+                    x0, y0, x1, y1 = b.rect
+                    dx = max(x0 - px, 0.0, px - x1)
+                    dy = max(y0 - py, 0.0, py - y1)
+                    return dx * dx + dy * dy
+
+                best = min(cell_hits, key=_dist_to_rect)
+                # Só seleciona se a célula for exclusiva ou o clique estiver na mesma faixa vertical do campo
+                if len(cell_hits) == 1 or (best.rect[1] - 3.0 <= py <= best.rect[3] + 3.0):
+                    self.text_block_clicked.emit(page_info.page_index, best)
+                    return
+
+            # 3) Tolerância curta (2.5pt) pelo bloco mais próximo sem invadir a linha de cima/baixo
+            near_best = None
+            near_d2 = 2.5 * 2.5
             for blk in blocks:
                 x0, y0, x1, y1 = blk.rect
-                if x0 - 4 <= pdf_pt[0] <= x1 + 4 and y0 - 4 <= pdf_pt[1] <= y1 + 4:
-                    self.text_block_clicked.emit(page_info.page_index, blk)
-                    return
+                dx = max(x0 - px, 0.0, px - x1)
+                dy = max(y0 - py, 0.0, py - y1)
+                d2 = dx * dx + dy * dy
+                if d2 <= near_d2:
+                    near_d2 = d2
+                    near_best = blk
+            if near_best is not None:
+                self.text_block_clicked.emit(page_info.page_index, near_best)
+                return
+
             self.point_clicked.emit(page_info.page_index, pdf_pt)
             return
 

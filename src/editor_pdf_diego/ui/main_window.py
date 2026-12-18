@@ -1144,6 +1144,7 @@ class MainWindow(QMainWindow):
             raw_font_name=blk.raw_font_name,
             source_font_xref=blk.font_xref,
             recovered_via_ocr=was_recovered,
+            cell_rect=blk.cell_rect,
         )
         orig_clean = edit_engine.strip_subset_prefix(blk.raw_font_name) or blk.font_name
         if was_recovered:
@@ -1188,6 +1189,7 @@ class MainWindow(QMainWindow):
                 source_font_xref=payload.get("source_font_xref", 0),
                 raw_font_name=payload.get("raw_font_name", ""),
                 use_embedded_font=payload.get("use_embedded_font", False),
+                cell_rect=payload.get("cell_rect"),
             )
             self._refresh_current_document()
             self._set_status(f"Texto atualizado preservando fonte ({payload['font_family']}, {payload['font_size']:.1f}pt).")

@@ -2,7 +2,7 @@
 
 APP_NAME = "Editor PDF AA Santos"
 APP_SLUG = "editor-pdf-aa-santos"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 APP_AUTHOR = "AA Santos"
 APP_DESCRIPTION = (
     "Suíte completa, 100% local e ilimitada para visualização, edição, anotação, "

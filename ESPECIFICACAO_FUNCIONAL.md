@@ -280,7 +280,7 @@ flowchart TD
 ### 4.4 Estrutura de Pastas do Projeto (`editor-pdf-diego`)
 
 ```text
-C:\Users\diega\.gemini\antigravity\scratch\editor-pdf-diego\
+D:\Projetos\editor-pdf-diego\
 ├── ESPECIFICACAO_FUNCIONAL.md
 ├── README.md
 ├── pyproject.toml

@@ -314,5 +314,169 @@ def test_pdfa_iso19005_conversion_and_compliance_verification(sample_pdf: Path, 
         d3b.close()
 
 
+def test_table_columns_split_preserve_borders_and_right_alignment():
+    """Regressão (Informe de Rendimentos): campos em colunas/linhas de tabela devem ser separados, preservar bordas e manter alinhamento à direita."""
+    import fitz
+
+    sess = PDFDocumentSession.create_blank(pages=1)
+    try:
+        page = sess.doc[0]
+        # Desenha grade de tabela igual ao Informe de Rendimentos (Quadros de cabeçalho + 2 linhas de valores)
+        # Quadro 1: CNPJ/CPF | Nome Empresarial (rótulo + valor na mesma célula)
+        page.draw_rect(fitz.Rect(20, 40, 180, 70), color=(0, 0, 0), width=0.8)
+        page.draw_rect(fitz.Rect(180, 40, 560, 70), color=(0, 0, 0), width=0.8)
+        page.insert_text((26, 52), "CNPJ/CPF", fontsize=8.0, fontname="helv")
+        page.insert_text((26, 64), "64.947.915/0001-91", fontsize=8.0, fontname="helv")
+        page.insert_text((186, 52), "Nome Empresarial", fontsize=8.0, fontname="helv")
+        page.insert_text((186, 64), "EMPRESA MODELO LTDA", fontsize=8.0, fontname="helv")
+
+        # Quadro de valores: descrição à esquerda [20..480] | divisória vertical x=480 | valor à direita [480..560]
+        for row_idx, (desc, val) in enumerate(
+            [
+                ("1. Total dos rendimentos (inclusive ferias).", "22.363,00"),
+                ("5. Lucros e dividendos pagos por pessoa juridica.", "0,00"),
+            ]
+        ):
+            y0 = 100 + row_idx * 16
+            y1 = y0 + 16
+            page.draw_rect(fitz.Rect(20, y0, 480, y1), color=(0, 0, 0), width=0.8)
+            page.draw_rect(fitz.Rect(480, y0, 560, y1), color=(0, 0, 0), width=0.8)
+            # Insere o valor ANTES da descrição no stream (exatamente como o PDF real da Receita Federal!)
+            val_w = fitz.get_text_length(val, fontname="helv", fontsize=8.0)
+            page.insert_text((556 - val_w, y0 + 11), val, fontsize=8.0, fontname="helv")
+            page.insert_text((26, y0 + 11), desc, fontsize=8.0, fontname="helv")
+
+        drawings_before = len(page.get_drawings())
+        blocks = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+
+        # 1) Rótulo e valor dentro da célula de cabeçalho devem estar separados
+        cnpj_blocks = [b for b in blocks if b.text == "64.947.915/0001-91"]
+        label_blocks = [b for b in blocks if b.text == "CNPJ/CPF"]
+        assert len(cnpj_blocks) == 1 and len(label_blocks) == 1
+
+        # 2) Descrição e valor de cada linha da tabela devem estar em campos separados (nunca mesclados!)
+        val_zero_blocks = [b for b in blocks if b.text == "0,00"]
+        desc_five_blocks = [b for b in blocks if "Lucros e dividendos" in b.text]
+        assert len(val_zero_blocks) == 1
+        assert len(desc_five_blocks) == 1
+        assert "0,00" not in desc_five_blocks[0].text
+        assert val_zero_blocks[0].align == "right"
+        assert val_zero_blocks[0].cell_rect is not None
+
+        # 3) Edita "0,00" -> "5.000,00" e verifica: bordas intactas, descrição intacta e valor alinhado à direita
+        orig_blk = val_zero_blocks[0]
+        edit_engine.edit_text_block(
+            sess,
+            0,
+            old_rect=orig_blk.rect,
+            new_text="5.000,00",
+            new_rect=orig_blk.rect,
+            font_family=orig_blk.font_name,
+            font_size=orig_blk.font_size,
+            color_rgb=orig_blk.color_rgb,
+            align=orig_blk.align,
+            cell_rect=orig_blk.cell_rect,
+        )
+
+        # Nenhuma borda de tabela perdida e nenhum retângulo opaco branco pintado por cima
+        assert len(page.get_drawings()) == drawings_before
+
+        blocks_after = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        edited = [b for b in blocks_after if b.text == "5.000,00"]
+        desc_after = [b for b in blocks_after if "Lucros e dividendos" in b.text]
+        assert len(edited) == 1
+        assert len(desc_after) == 1
+        assert "5.000,00" not in desc_after[0].text
+        assert edited[0].align == "right"
+        # Borda direita (x1) e linha vertical (y0) preservadas com precisão sub-ponto dentro da coluna [480..560]
+        assert edited[0].rect[0] >= 480.0
+        assert abs(edited[0].rect[2] - orig_blk.rect[2]) <= 1.2
+        assert abs(edited[0].rect[1] - orig_blk.rect[1]) <= 1.2
+    finally:
+        sess.close()
+
+
+def test_borderless_table_multispace_columns_and_exact_font_matching():
+    """Garante separação de colunas em tabelas SEM bordas, spans com múltiplos espaços e fidelidade exata de fontes (Arial Narrow, MS Sans Serif, Tahoma)."""
+    import fitz
+
+    # 1) Mapeamento exato de fontes comuns de DANFE, ERPs contábeis e Receita Federal
+    assert edit_engine.resolve_windows_font_family("ABCDEF+ArialNarrow-Bold") == "Arial Narrow"
+    assert edit_engine.resolve_windows_font_family("ABCDEF+MicrosoftSansSerif") == "Microsoft Sans Serif"
+    assert edit_engine.resolve_windows_font_family("MS Sans Serif") == "Microsoft Sans Serif"
+    assert edit_engine.resolve_windows_font_family("Tahoma,Bold") == "Tahoma"
+    assert edit_engine._has_exact_windows_font_match("ABCDEF+Tahoma") is True
+    assert edit_engine._has_exact_windows_font_match("ABCDEF+ArialNarrow-Bold") is True
+    assert edit_engine._has_exact_windows_font_match("ABCDEF+CustomBrandFont") is False
+
+    # 2) Tabela completamente SEM bordas (estilo holerite / balancete) + linha com múltiplos espaços no mesmo span
+    sess = PDFDocumentSession.create_blank(pages=1)
+    try:
+        page = sess.doc[0]
+        rows = [
+            ("001", "SALARIO BASE", "220:00", "3.500,00"),
+            ("002", "INSS FOLHA", "11,00%", "385,00"),
+            ("003", "IRRF RETIDO", "7,50%", "89,10"),
+        ]
+        for idx, (cod, desc, ref, val) in enumerate(rows):
+            y = 100 + idx * 14
+            # Linha 0 testa span único com múltiplos espaços entre código e descrição!
+            if idx == 0:
+                page.insert_text((30, y), f"{cod}      {desc}", fontsize=8.5, fontname="helv")
+            else:
+                page.insert_text((30, y), cod, fontsize=8.5, fontname="helv")
+                page.insert_text((65, y), desc, fontsize=8.5, fontname="helv")
+            ref_w = fitz.get_text_length(ref, fontname="helv", fontsize=8.5)
+            val_w = fitz.get_text_length(val, fontname="helv", fontsize=8.5)
+            page.insert_text((360 - ref_w, y), ref, fontsize=8.5, fontname="helv")
+            page.insert_text((520 - val_w, y), val, fontsize=8.5, fontname="helv")
+
+        blocks = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        texts = [b.text for b in blocks]
+
+        # Todos os campos devem estar separados (nenhuma coluna ou linha de tabela mesclada!)
+        assert "001" in texts
+        assert "SALARIO BASE" in texts
+        assert "3.500,00" in texts
+        assert "385,00" in texts
+        assert "89,10" in texts
+        assert "IRRF RETIDO" in texts
+
+        # Todos os valores da coluna numérica sem bordas devem ser detectados como alinhados à direita
+        val_blocks = {b.text: b for b in blocks if b.text in ("3.500,00", "385,00", "89,10")}
+        assert len(val_blocks) == 3
+        for vb in val_blocks.values():
+            assert vb.align == "right"
+
+        # Edita 89,10 -> 1.250,00 na tabela sem bordas e valida alinhamento à direita sem mexer nas outras colunas
+        orig = val_blocks["89,10"]
+        edit_engine.edit_text_block(
+            sess,
+            0,
+            old_rect=orig.rect,
+            new_text="1.250,00",
+            new_rect=orig.rect,
+            font_family=orig.font_name,
+            font_size=orig.font_size,
+            color_rgb=orig.color_rgb,
+            align=orig.align,
+            cell_rect=orig.cell_rect,
+        )
+        blocks_after = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        after_map = {b.text: b for b in blocks_after}
+        assert "1.250,00" in after_map
+        assert "385,00" in after_map
+        assert "IRRF RETIDO" in after_map
+        assert "7,50%" in after_map
+        edited = after_map["1.250,00"]
+        assert edited.align == "right"
+        assert abs(edited.rect[2] - orig.rect[2]) <= 1.2
+        assert abs(edited.rect[1] - orig.rect[1]) <= 1.2
+    finally:
+        sess.close()
+
+
+
+
 
 

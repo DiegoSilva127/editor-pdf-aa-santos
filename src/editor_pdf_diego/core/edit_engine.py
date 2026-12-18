@@ -33,26 +33,43 @@ class EditableTextBlock:
     first_line_indent: float = 0.0
     raw_font_name: str = ""
     font_xref: int = 0
+    cell_rect: tuple[float, float, float, float] | None = None
 
 
 # Mapeamento de fontes TrueType reais do Windows (Regular, Bold, Italic, BoldItalic)
 WINDOWS_FONTS_DIR = Path(r"C:\Windows\Fonts")
 
 WINDOWS_FONT_CATALOG: dict[str, dict[str, str]] = {
+    "Arial": {"r": "arial.ttf", "b": "arialbd.ttf", "i": "ariali.ttf", "bi": "arialbi.ttf"},
+    "Arial Narrow": {"r": "ARIALN.TTF", "b": "ARIALNB.TTF", "i": "ARIALNI.TTF", "bi": "ARIALNBI.TTF"},
+    "Arial Black": {"r": "ariblk.ttf", "b": "ariblk.ttf", "i": "ariblk.ttf", "bi": "ariblk.ttf"},
+    "Calibri": {"r": "calibri.ttf", "b": "calibrib.ttf", "i": "calibrii.ttf", "bi": "calibriz.ttf"},
+    "Tahoma": {"r": "tahoma.ttf", "b": "tahomabd.ttf", "i": "tahoma.ttf", "bi": "tahomabd.ttf"},
+    "Verdana": {"r": "verdana.ttf", "b": "verdanab.ttf", "i": "verdanai.ttf", "bi": "verdanaz.ttf"},
+    "Segoe UI": {"r": "segoeui.ttf", "b": "segoeuib.ttf", "i": "segoeuii.ttf", "bi": "segoeuiz.ttf"},
+    "Microsoft Sans Serif": {"r": "micross.ttf", "b": "micross.ttf", "i": "micross.ttf", "bi": "micross.ttf"},
+    "Trebuchet MS": {"r": "trebuc.ttf", "b": "trebucbd.ttf", "i": "trebucit.ttf", "bi": "trebucbi.ttf"},
+    "Candara": {"r": "Candara.ttf", "b": "Candarab.ttf", "i": "Candarai.ttf", "bi": "Candaraz.ttf"},
+    "Corbel": {"r": "corbel.ttf", "b": "corbelb.ttf", "i": "corbeli.ttf", "bi": "corbelz.ttf"},
+    "Century Gothic": {"r": "GOTHIC.TTF", "b": "GOTHICB.TTF", "i": "GOTHICI.TTF", "bi": "GOTHICBI.TTF"},
+    "Franklin Gothic": {"r": "framd.ttf", "b": "FRADM.TTF", "i": "framdit.ttf", "bi": "FRADMIT.TTF"},
+    "Gill Sans MT": {"r": "GIL_____.TTF", "b": "GILB____.TTF", "i": "GILI____.TTF", "bi": "GILBI___.TTF"},
+    "Lucida Sans": {"r": "LSANS.TTF", "b": "LSANSD.TTF", "i": "LSANSI.TTF", "bi": "LSANSDI.TTF"},
+    "Bahnschrift": {"r": "bahnschrift.ttf", "b": "bahnschrift.ttf", "i": "bahnschrift.ttf", "bi": "bahnschrift.ttf"},
     "Times New Roman": {"r": "times.ttf", "b": "timesbd.ttf", "i": "timesi.ttf", "bi": "timesbi.ttf"},
     "Georgia": {"r": "georgia.ttf", "b": "georgiab.ttf", "i": "georgiai.ttf", "bi": "georgiaz.ttf"},
     "Cambria": {"r": "cambria.ttc", "b": "cambriab.ttf", "i": "cambriai.ttf", "bi": "cambriaz.ttf"},
+    "Constantia": {"r": "constan.ttf", "b": "constanb.ttf", "i": "constani.ttf", "bi": "constanz.ttf"},
     "Palatino Linotype": {"r": "pala.ttf", "b": "palab.ttf", "i": "palai.ttf", "bi": "palabi.ttf"},
-    "Garamond": {"r": "gara.ttf", "b": "garabd.ttf", "i": "garait.ttf", "bi": "garabd.ttf"},
-    "Book Antiqua": {"r": "bkant.ttf", "b": "bkant.ttf", "i": "bkant.ttf", "bi": "bkant.ttf"},
-    "Arial": {"r": "arial.ttf", "b": "arialbd.ttf", "i": "ariali.ttf", "bi": "arialbi.ttf"},
-    "Calibri": {"r": "calibri.ttf", "b": "calibrib.ttf", "i": "calibrii.ttf", "bi": "calibriz.ttf"},
-    "Segoe UI": {"r": "segoeui.ttf", "b": "segoeuib.ttf", "i": "segoeuii.ttf", "bi": "segoeuiz.ttf"},
-    "Verdana": {"r": "verdana.ttf", "b": "verdanab.ttf", "i": "verdanai.ttf", "bi": "verdanaz.ttf"},
-    "Tahoma": {"r": "tahoma.ttf", "b": "tahomabd.ttf", "i": "tahoma.ttf", "bi": "tahomabd.ttf"},
-    "Trebuchet MS": {"r": "trebuc.ttf", "b": "trebucbd.ttf", "i": "trebucit.ttf", "bi": "trebucbi.ttf"},
+    "Garamond": {"r": "GARA.TTF", "b": "GARABD.TTF", "i": "GARAIT.TTF", "bi": "GARABD.TTF"},
+    "Book Antiqua": {"r": "BKANT.TTF", "b": "ANTQUAB.TTF", "i": "ANTQUAI.TTF", "bi": "ANTQUABI.TTF"},
+    "Bookman Old Style": {"r": "BOOKOS.TTF", "b": "BOOKOSB.TTF", "i": "BOOKOSI.TTF", "bi": "BOOKOSBI.TTF"},
+    "Century Schoolbook": {"r": "CENSCBK.TTF", "b": "SCHLBKB.TTF", "i": "SCHLBKI.TTF", "bi": "SCHLBKBI.TTF"},
     "Courier New": {"r": "cour.ttf", "b": "courbd.ttf", "i": "couri.ttf", "bi": "courbi.ttf"},
     "Consolas": {"r": "consola.ttf", "b": "consolab.ttf", "i": "consolai.ttf", "bi": "consolaz.ttf"},
+    "Lucida Console": {"r": "lucon.ttf", "b": "lucon.ttf", "i": "lucon.ttf", "bi": "lucon.ttf"},
+    "Impact": {"r": "impact.ttf", "b": "impact.ttf", "i": "impact.ttf", "bi": "impact.ttf"},
+    "Comic Sans MS": {"r": "comic.ttf", "b": "comicbd.ttf", "i": "comici.ttf", "bi": "comicz.ttf"},
 }
 
 AVAILABLE_EDITOR_FONTS: list[str] = [
@@ -71,6 +88,52 @@ def strip_subset_prefix(font_name: str) -> str:
     return font_name
 
 
+def _has_exact_windows_font_match(raw_font_name: str) -> bool:
+    """Retorna True se o nome da fonte do PDF corresponde diretamente a uma família instalada em C:\\Windows\\Fonts."""
+    clean = strip_subset_prefix(raw_font_name or "").strip()
+    if not clean:
+        return False
+    low = re.sub(r"[^a-z0-9]", "", clean.lower())
+    for suf in ("bolditalic", "boldoblique", "semibold", "demibold", "bold", "italic", "oblique", "regular", "psmt", "mt"):
+        if low.endswith(suf) and len(low) > len(suf) + 2:
+            low = low[: -len(suf)]
+    exact_map = {
+        "arialnarrow": "Arial Narrow",
+        "arialblack": "Arial Black",
+        "arial": "Arial",
+        "calibri": "Calibri",
+        "tahoma": "Tahoma",
+        "verdana": "Verdana",
+        "segoeui": "Segoe UI",
+        "microsoftsansserif": "Microsoft Sans Serif",
+        "mssansserif": "Microsoft Sans Serif",
+        "trebuchetms": "Trebuchet MS",
+        "candara": "Candara",
+        "corbel": "Corbel",
+        "centurygothic": "Century Gothic",
+        "franklingothic": "Franklin Gothic",
+        "gillsansmt": "Gill Sans MT",
+        "lucidasans": "Lucida Sans",
+        "bahnschrift": "Bahnschrift",
+        "timesnewroman": "Times New Roman",
+        "georgia": "Georgia",
+        "cambria": "Cambria",
+        "constantia": "Constantia",
+        "palatinolinotype": "Palatino Linotype",
+        "garamond": "Garamond",
+        "bookantiqua": "Book Antiqua",
+        "bookmanoldstyle": "Bookman Old Style",
+        "centuryschoolbook": "Century Schoolbook",
+        "couriernew": "Courier New",
+        "consolas": "Consolas",
+        "lucidaconsole": "Lucida Console",
+        "impact": "Impact",
+        "comicsansms": "Comic Sans MS",
+    }
+    target = exact_map.get(low)
+    return bool(target and target in WINDOWS_FONT_CATALOG and (WINDOWS_FONTS_DIR / WINDOWS_FONT_CATALOG[target]["r"]).exists())
+
+
 def resolve_windows_font_family(
     raw_font_name: str,
     serif: bool = False,
@@ -83,22 +146,38 @@ def resolve_windows_font_family(
 
     low = re.sub(r"[^a-z0-9]", "", clean.lower())
 
-    # Mapeamento por semelhança tipográfica (fontes comuns de editoração/manuais/Office)
+    # Mapeamento por semelhança tipográfica (regras específicas como Arial Narrow e MS Sans Serif vêm antes de Arial!)
     rules: list[tuple[tuple[str, ...], str]] = [
+        (("arialnarrow", "arialcondensed", "helveticanarrow", "helveticacondensed", "narrow", "condensed"), "Arial Narrow"),
+        (("arialblack",), "Arial Black"),
+        (("microsoftsansserif", "mssansserif", "micross"), "Microsoft Sans Serif"),
+        (("centurygothic", "avantgarde"), "Century Gothic"),
+        (("centuryschoolbook", "schoolbook"), "Century Schoolbook"),
+        (("franklingothic", "framd"), "Franklin Gothic"),
+        (("gillsans",), "Gill Sans MT"),
+        (("lucidaconsole",), "Lucida Console"),
+        (("lucidasans", "lucida"), "Lucida Sans"),
+        (("bahnschrift", "din"), "Bahnschrift"),
+        (("candara",), "Candara"),
+        (("corbel",), "Corbel"),
+        (("constantia",), "Constantia"),
+        (("bookman",), "Bookman Old Style"),
+        (("bookantiqua", "antiqua"), "Book Antiqua"),
+        (("impact",), "Impact"),
+        (("comicsans",), "Comic Sans MS"),
         (("times", "tiro", "nimbusroman", "liberationserif", "ptserif", "tnr"), "Times New Roman"),
-        (("georgia", "charter", "utopia", "century", "centuryschoolbook", "baskerville"), "Georgia"),
-        (("cambria", "minion", "constantia", "sabon", "bembo", "caslon", "stone", "merriweather"), "Cambria"),
+        (("georgia", "charter", "utopia", "century", "baskerville"), "Georgia"),
+        (("cambria", "minion", "sabon", "bembo", "caslon", "stone", "merriweather"), "Cambria"),
         (("palatino", "palladio", "pagella"), "Palatino Linotype"),
         (("garamond", "stempel", "ebgaramond"), "Garamond"),
-        (("bookantiqua", "bookman", "antiqua"), "Book Antiqua"),
-        (("calibri", "carlito", "myriad", "frutiger", "opensans", "lato", "sourcesans", "candara", "corbel"), "Calibri"),
+        (("calibri", "carlito", "myriad", "frutiger", "opensans", "lato", "sourcesans"), "Calibri"),
         (("segoe", "roboto", "inter", "notosans", "ubuntu"), "Segoe UI"),
         (("verdana", "geneva"), "Verdana"),
-        (("tahoma", "lucida"), "Tahoma"),
+        (("tahoma",), "Tahoma"),
         (("trebuchet",), "Trebuchet MS"),
         (("consola", "monaco", "menlo", "firacode", "jetbrains"), "Consolas"),
         (("courier", "cour", "freemono", "liberationmono", "dejavusansmono", "mono"), "Courier New"),
-        (("arial", "helv", "helvetica", "nimbus", "liberationsans", "univers", "futura", "swiss", "gothic", "din"), "Arial"),
+        (("arial", "helv", "helvetica", "nimbus", "liberationsans", "univers", "futura", "swiss", "gothic"), "Arial"),
     ]
     for keywords, target in rules:
         if any(k in low for k in keywords):
@@ -143,6 +222,50 @@ def _is_subset_font_name(font_name: str) -> bool:
     return False
 
 
+_DIGIT_GLYPH_NAMES = {
+    "0": "zero",
+    "1": "one",
+    "2": "two",
+    "3": "three",
+    "4": "four",
+    "5": "five",
+    "6": "six",
+    "7": "seven",
+    "8": "eight",
+    "9": "nine",
+}
+_STD_ASCII_GLYPH_TO_CHAR = {
+    **{v: k for k, v in _DIGIT_GLYPH_NAMES.items()},
+    **{chr(c): chr(c) for c in range(ord("A"), ord("Z") + 1)},
+    **{chr(c): chr(c) for c in range(ord("a"), ord("z") + 1)},
+}
+
+
+def _is_embedded_font_cmap_sane(fobj: fitz.Font, needed_chars: set[str]) -> bool:
+    """Garante que a tabela Unicode/glifo de uma fonte embutida (mesmo subset) não está deslocada nem com glifos vazios."""
+    for ch in needed_chars:
+        gid = fobj.has_glyph(ord(ch))
+        if gid <= 0:
+            return False
+        try:
+            gname = (fobj.glyph_name(gid) or "").strip()
+            if gname == ".notdef":
+                return False
+            # Se o nome PostScript do glifo aponta para OUTRO caractere ASCII diferente, o CMap está corrompido!
+            if ch in _STD_ASCII_GLYPH_TO_CHAR.values() and gname in _STD_ASCII_GLYPH_TO_CHAR:
+                if _STD_ASCII_GLYPH_TO_CHAR[gname] != ch:
+                    return False
+        except Exception:
+            pass
+    try:
+        sample = "".join(sorted(needed_chars))[:32]
+        if sample and fobj.text_length(sample, fontsize=10.0) <= 0.5:
+            return False
+    except Exception:
+        return False
+    return True
+
+
 def _try_extract_embedded_font_archive(
     doc: fitz.Document,
     font_xref: int,
@@ -150,26 +273,32 @@ def _try_extract_embedded_font_archive(
     raw_font_name: str = "",
     css_alias: str = "EdpEmbeddedOrig",
 ) -> tuple[str, fitz.Archive] | None:
-    """Tenta extrair a fonte incorporada completa do PDF. Ignora subconjuntos (XXXXXX+) para evitar glifos em branco/CMap parcial."""
+    """Reutiliza a fonte incorporada exata do PDF (inclusive subsets válidos de fontes personalizadas), preferindo TrueType completa do Windows quando houver correspondência exata."""
     if font_xref <= 0:
         return None
-    if _is_subset_font_name(raw_font_name):
+    is_subset = _is_subset_font_name(raw_font_name)
+    # Quando a fonte do PDF já existe completa no Windows (ex.: ABCDEF+Tahoma, ABCDEF+Arial, ABCDEF+ArialNarrow),
+    # usar a TrueType completa do Windows garante 100% dos acentos/dígitos sem risco de faltar glifo no subset.
+    if is_subset and _has_exact_windows_font_match(raw_font_name):
         return None
     try:
         base_name, ext, _, buf = doc.extract_font(font_xref)
-        if _is_subset_font_name(base_name or ""):
+        if not buf or ext.lower() not in ("ttf", "otf"):
             return None
-        if not buf or len(buf) < 12_000 or ext.lower() not in ("ttf", "otf"):
+        base_is_subset = is_subset or _is_subset_font_name(base_name or "")
+        if base_is_subset and _has_exact_windows_font_match(base_name or raw_font_name):
+            return None
+        min_buf = 2_500 if base_is_subset else 10_000
+        if len(buf) < min_buf:
             return None
         fobj = fitz.Font(fontbuffer=buf)
-        if getattr(fobj, "glyph_count", 0) < 180:
+        if not base_is_subset and getattr(fobj, "glyph_count", 0) < 120:
             return None
         needed = {ch for ch in text if not ch.isspace()}
         if not needed:
             return None
-        for ch in needed:
-            if fobj.has_glyph(ord(ch)) <= 0:
-                return None
+        if not _is_embedded_font_cmap_sane(fobj, needed):
+            return None
         fname = f"embedded_orig.{ext.lower()}"
         arch = fitz.Archive()
         arch.add(buf, fname)
@@ -388,9 +517,12 @@ def _insert_rich_text(
     """Insere texto UTF-8 preservando fonte incorporada completa (Tier 1) ou TrueType real do Windows (Tier 2) em escala 1:1."""
     target = fitz.Rect(rect)
     if target.width < 12:
-        target.x1 = target.x0 + 120
-    if target.height < font_size * 1.4:
-        target.y1 = target.y0 + font_size * 1.6
+        if align == "right":
+            target.x0 = max(4.0, target.x1 - 120.0)
+        else:
+            target.x1 = target.x0 + 120.0
+    if target.height < font_size * 1.35:
+        target.y1 = target.y0 + font_size * 1.55
 
     css = ""
     archive: fitz.Archive | None = None
@@ -527,15 +659,205 @@ def _analyze_span_style(span: dict, font_xref_map: dict[str, int]) -> dict:
     }
 
 
+def _merge_collinear_segments(
+    raw: list[tuple[float, float, float]],
+    coord_tol: float = 1.5,
+    gap_tol: float = 2.0,
+) -> list[tuple[float, float, float]]:
+    """Agrupa segmentos colineares (coord, start, end) contínuos ou sobrepostos em linhas únicas."""
+    if not raw:
+        return []
+    ordered = sorted(raw, key=lambda s: (s[0], s[1], s[2]))
+    clusters: list[list[tuple[float, float, float]]] = []
+    for seg in ordered:
+        if clusters and abs(seg[0] - clusters[-1][0][0]) <= coord_tol:
+            clusters[-1].append(seg)
+        else:
+            clusters.append([seg])
+
+    merged: list[tuple[float, float, float]] = []
+    for cl in clusters:
+        cl.sort(key=lambda s: (s[1], s[2]))
+        cur_c_sum = cl[0][0]
+        cur_cnt = 1
+        cur_s, cur_e = cl[0][1], cl[0][2]
+        for c, s, e in cl[1:]:
+            if s <= cur_e + gap_tol:
+                cur_e = max(cur_e, e)
+                cur_c_sum += c
+                cur_cnt += 1
+            else:
+                merged.append((cur_c_sum / cur_cnt, cur_s, cur_e))
+                cur_c_sum = c
+                cur_cnt = 1
+                cur_s, cur_e = s, e
+        merged.append((cur_c_sum / cur_cnt, cur_s, cur_e))
+    return merged
+
+
+def _extract_page_dividers(
+    page: fitz.Page,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """Extrai linhas horizontais (y, x0, x1) e verticais (x, y0, y1) de grades, tabelas e caixas da página."""
+    h_raw: list[tuple[float, float, float]] = []
+    v_raw: list[tuple[float, float, float]] = []
+    pw, ph = page.rect.width, page.rect.height
+
+    try:
+        drawings = page.get_drawings()
+    except Exception:
+        return ([], [])
+
+    for g in drawings:
+        has_stroke = g.get("color") is not None
+        fill = g.get("fill")
+        has_visible_fill = fill is not None and not (
+            isinstance(fill, (tuple, list)) and len(fill) >= 3 and all(c >= 0.98 for c in fill[:3])
+        )
+        if not has_stroke and not has_visible_fill:
+            continue
+
+        for it in g.get("items", []):
+            kind = it[0]
+            if kind == "l":
+                p1, p2 = it[1], it[2]
+                dx = abs(p2.x - p1.x)
+                dy = abs(p2.y - p1.y)
+                if dy <= 1.5 and dx >= 12.0:
+                    h_raw.append(((p1.y + p2.y) / 2.0, min(p1.x, p2.x), max(p1.x, p2.x)))
+                elif dx <= 1.5 and dy >= 6.0:
+                    v_raw.append(((p1.x + p2.x) / 2.0, min(p1.y, p2.y), max(p1.y, p2.y)))
+            elif kind == "re":
+                rr = it[1]
+                if rr.width >= pw * 0.96 and rr.height >= ph * 0.96:
+                    continue
+                if rr.height <= 2.5 and rr.width >= 12.0:
+                    h_raw.append(((rr.y0 + rr.y1) / 2.0, rr.x0, rr.x1))
+                elif rr.width <= 2.5 and rr.height >= 6.0:
+                    v_raw.append(((rr.x0 + rr.x1) / 2.0, rr.y0, rr.y1))
+                elif rr.width >= 12.0 and rr.height >= 6.0:
+                    h_raw.append((rr.y0, rr.x0, rr.x1))
+                    h_raw.append((rr.y1, rr.x0, rr.x1))
+                    v_raw.append((rr.x0, rr.y0, rr.y1))
+                    v_raw.append((rr.x1, rr.y0, rr.y1))
+
+    return (_merge_collinear_segments(h_raw), _merge_collinear_segments(v_raw))
+
+
+def _has_vertical_divider_between(
+    v_lines: list[tuple[float, float, float]],
+    x_left: float,
+    x_right: float,
+    y0: float,
+    y1: float,
+) -> float | None:
+    """Retorna o X de uma divisória vertical que separa horizontalmente dois textos na mesma faixa Y."""
+    if x_right < x_left:
+        x_left, x_right = x_right, x_left
+    min_ov = min(4.0, max(1.5, (y1 - y0) * 0.35))
+    for vx, vy0, vy1 in v_lines:
+        if x_left - 0.5 <= vx <= x_right + 0.5:
+            ov = min(y1, vy1) - max(y0, vy0)
+            if ov >= min_ov:
+                return vx
+    return None
+
+
+def _has_horizontal_divider_between(
+    h_lines: list[tuple[float, float, float]],
+    cy_top: float,
+    cy_bottom: float,
+    x0: float,
+    x1: float,
+) -> float | None:
+    """Retorna o Y de uma divisória horizontal que separa verticalmente dois textos na mesma coluna X."""
+    if cy_bottom < cy_top:
+        cy_top, cy_bottom = cy_bottom, cy_top
+    min_ov = min(10.0, max(3.0, (x1 - x0) * 0.30))
+    for hy, hx0, hx1 in h_lines:
+        if cy_top < hy < cy_bottom:
+            ov = min(x1, hx1) - max(x0, hx0)
+            if ov >= min_ov:
+                return hy
+    return None
+
+
+def _find_enclosing_cell(
+    bbox: tuple[float, float, float, float],
+    h_lines: list[tuple[float, float, float]],
+    v_lines: list[tuple[float, float, float]],
+    page_rect: fitz.Rect,
+) -> tuple[float, float, float, float] | None:
+    """Detecta a célula de tabela/quadro (cx0, cy0, cx1, cy1) que envolve um bloco de texto, se existir."""
+    x0, y0, x1, y1 = bbox
+    cx = (x0 + x1) / 2.0
+    cy = (y0 + y1) / 2.0
+    min_y_ov = min(4.0, max(1.5, (y1 - y0) * 0.35))
+    min_x_ov = min(10.0, max(3.0, (x1 - x0) * 0.30))
+
+    left_x: float | None = None
+    right_x: float | None = None
+    for vx, vy0, vy1 in v_lines:
+        if min(y1, vy1) - max(y0, vy0) < min_y_ov:
+            continue
+        if vx <= x0 + 1.5 and vx < cx:
+            if left_x is None or vx > left_x:
+                left_x = vx
+        elif vx >= x1 - 1.5 and vx > cx:
+            if right_x is None or vx < right_x:
+                right_x = vx
+
+    top_y: float | None = None
+    bot_y: float | None = None
+    for hy, hx0, hx1 in h_lines:
+        if min(x1, hx1) - max(x0, hx0) < min_x_ov:
+            continue
+        if hy <= cy and hy <= y0 + 2.0:
+            if top_y is None or hy > top_y:
+                top_y = hy
+        elif hy >= cy and hy >= y1 - 2.0:
+            if bot_y is None or hy < bot_y:
+                bot_y = hy
+
+    # Considera célula real quando há bordas esquerda+direita ou topo+base formando um campo delimitado
+    has_lr = left_x is not None and right_x is not None and (right_x - left_x) >= 14.0
+    has_tb = top_y is not None and bot_y is not None and (bot_y - top_y) >= 7.0
+    if not has_lr and not has_tb:
+        return None
+
+    res_x0 = left_x if left_x is not None else max(0.0, x0 - 4.0)
+    res_x1 = right_x if right_x is not None else min(page_rect.width, x1 + 4.0)
+    res_y0 = top_y if top_y is not None else max(0.0, y0 - 2.0)
+    res_y1 = bot_y if bot_y is not None else min(page_rect.height, y1 + 2.0)
+
+    # Evita capturar caixas externas gigantes que englobam a página toda como se fossem uma célula
+    if (res_x1 - res_x0) > page_rect.width * 0.97 and (res_y1 - res_y0) > page_rect.height * 0.50:
+        return None
+    return (round(res_x0, 2), round(res_y0, 2), round(res_x1, 2), round(res_y1, 2))
+
+
 def _infer_block_alignment_and_indent(
     lines: list[dict],
     block_bbox: tuple[float, float, float, float],
+    cell_rect: tuple[float, float, float, float] | None = None,
+    has_row_sibling_in_cell: bool = False,
 ) -> tuple[str, float]:
-    """Detecta alinhamento real e recuo de primeira linha sem confundir recuo de parágrafo com alinhamento à direita."""
-    if len(lines) < 2:
-        return ("left", 0.0)
+    """Detecta alinhamento real (inclusive valores alinhados à direita em células de tabela) e recuo de 1ª linha."""
     bx0, _, bx1, _ = block_bbox
     bw = max(1.0, bx1 - bx0)
+
+    if len(lines) < 2:
+        if cell_rect is not None and not has_row_sibling_in_cell:
+            cx0, _, cx1, _ = cell_rect
+            cell_w = cx1 - cx0
+            left_gap = bx0 - cx0
+            right_gap = cx1 - bx1
+            if cell_w >= 25.0:
+                if left_gap >= 12.0 and right_gap <= max(10.0, cell_w * 0.14) and left_gap >= max(12.0, right_gap * 2.2):
+                    return ("right", 0.0)
+                if left_gap >= 12.0 and right_gap >= 12.0 and abs(left_gap - right_gap) <= min(8.0, cell_w * 0.06):
+                    return ("center", 0.0)
+        return ("left", 0.0)
 
     # Detecta recuo clássico de primeira linha (Linha 0 recuada 5–45pt e linhas seguintes alinhadas à esquerda)
     first_x0 = lines[0]["bbox"][0]
@@ -598,111 +920,538 @@ def _reflow_paragraph_lines(lines: list[dict], line_texts: list[str], block_bbox
     return "\n".join(parts).strip()
 
 
+_NUMERIC_VALUE_RE = re.compile(
+    r"^\s*[+-]?\s*(?:R\$\s*|US\$\s*)?(?:\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,4})?\s*%?\s*[CD]?\s*$"
+)
+_STANDALONE_FIELD_VALUE_RE = re.compile(
+    r"^\s*(?:"
+    r"\d{2}/\d{2}/\d{2,4}"
+    r"|\d{4}-\d{2}-\d{2}"
+    r"|\d{3}\.\d{3}\.\d{3}-\d{2}"
+    r"|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}"
+    r"|\d{1,4}:\d{2}(?::\d{2})?"
+    r"|[-–—/|]+"
+    r")\s*$"
+)
+
+
+def _is_numeric_or_currency_value(text: str) -> bool:
+    t = (text or "").strip()
+    return bool(t) and bool(_NUMERIC_VALUE_RE.fullmatch(t))
+
+
+def _is_standalone_field_value(text: str) -> bool:
+    """Identifica valores isolados de formulário/tabela (moeda, números, datas, CPF/CNPJ, horas, códigos) que nunca devem fundir verticalmente."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(_NUMERIC_VALUE_RE.fullmatch(t) or _STANDALONE_FIELD_VALUE_RE.fullmatch(t))
+
+
+def _split_raw_span_into_subspans(
+    sp: dict,
+    v_lines: list[tuple[float, float, float]],
+) -> list[dict]:
+    """Converte um span de rawdict em 1 ou mais spans atômicos, quebrando múltiplos espaços/tabs ou divisórias internas."""
+    chars = sp.get("chars") or []
+    if not chars:
+        return []
+
+    fs = max(4.0, float(sp.get("size", 10.0)))
+    gap_thresh = max(11.0, fs * 1.45)
+
+    # Filtra caracteres visíveis preservando espaços simples entre palavras; quebra quando há lacuna de coluna ou divisória vertical
+    chunks: list[list[dict]] = []
+    cur_chunk: list[dict] = []
+    last_vis: dict | None = None
+    space_run = 0
+
+    for ch in chars:
+        c = ch.get("c", "")
+        if c == "\xa0":
+            c = " "
+        elif c == "\xad":
+            c = "-"
+        if c == "\t":
+            if cur_chunk:
+                chunks.append(cur_chunk)
+                cur_chunk = []
+                last_vis = None
+            space_run = 0
+            continue
+        if c.isspace():
+            space_run += 1
+            if cur_chunk:
+                cur_chunk.append({"c": " ", "bbox": ch["bbox"]})
+            continue
+
+        # Caractere visível
+        if last_vis is not None:
+            prev_x1 = float(last_vis["bbox"][2])
+            cur_x0 = float(ch["bbox"][0])
+            gap = cur_x0 - prev_x1
+            y0 = min(float(last_vis["bbox"][1]), float(ch["bbox"][1]))
+            y1 = max(float(last_vis["bbox"][3]), float(ch["bbox"][3]))
+            has_vdiv = _has_vertical_divider_between(v_lines, prev_x1, cur_x0, y0, y1) is not None
+            if has_vdiv or gap > gap_thresh or space_run >= 3:
+                chunks.append(cur_chunk)
+                cur_chunk = []
+        space_run = 0
+        item = {"c": c, "bbox": ch["bbox"]}
+        cur_chunk.append(item)
+        last_vis = item
+
+    if cur_chunk:
+        chunks.append(cur_chunk)
+
+    subspans: list[dict] = []
+    for ch_list in chunks:
+        # Remove espaços à esquerda/direita para bbox justo aos glifos reais
+        vis = [x for x in ch_list if not x["c"].isspace()]
+        if not vis:
+            continue
+        first_i = next(i for i, x in enumerate(ch_list) if not x["c"].isspace())
+        last_i = len(ch_list) - 1 - next(i for i, x in enumerate(reversed(ch_list)) if not x["c"].isspace())
+        trimmed = ch_list[first_i : last_i + 1]
+        txt = "".join(x["c"] for x in trimmed)
+        txt = re.sub(r" {2,}", " ", txt).strip()
+        if not txt:
+            continue
+        x0 = min(float(x["bbox"][0]) for x in vis)
+        y0 = min(float(x["bbox"][1]) for x in vis)
+        x1 = max(float(x["bbox"][2]) for x in vis)
+        y1 = max(float(x["bbox"][3]) for x in vis)
+        subspans.append(
+            {
+                "text": txt,
+                "bbox": (x0, y0, x1, y1),
+                "font": sp.get("font", "Arial"),
+                "size": float(sp.get("size", 10.0)),
+                "flags": int(sp.get("flags", 0)),
+                "color": int(sp.get("color", 0)),
+            }
+        )
+    return subspans
+
+
+def _extract_atomic_segments(
+    page: fitz.Page,
+    font_xref_map: dict[str, int],
+    h_lines: list[tuple[float, float, float]],
+    v_lines: list[tuple[float, float, float]],
+) -> list[dict]:
+    """Quebra linhas e spans (inclusive com múltiplos espaços/tabs) em segmentos horizontais atômicos, respeitando divisórias e colunas."""
+    data = page.get_text("rawdict")
+    raw_segs: list[dict] = []
+
+    for block in data.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for ln in block.get("lines", []):
+            spans: list[dict] = []
+            for raw_sp in ln.get("spans", []):
+                spans.extend(_split_raw_span_into_subspans(raw_sp, v_lines))
+            if not spans:
+                continue
+            spans.sort(key=lambda s: float(s["bbox"][0]))
+
+            groups: list[list[dict]] = [[spans[0]]]
+            for sp in spans[1:]:
+                prev = groups[-1][-1]
+                prev_x1 = float(prev["bbox"][2])
+                cur_x0 = float(sp["bbox"][0])
+                gap = cur_x0 - prev_x1
+                fs = max(float(prev.get("size", 10.0)), float(sp.get("size", 10.0)))
+                y0 = min(float(prev["bbox"][1]), float(sp["bbox"][1]))
+                y1 = max(float(prev["bbox"][3]), float(sp["bbox"][3]))
+                has_vdiv = _has_vertical_divider_between(v_lines, prev_x1, cur_x0, y0, y1) is not None
+                if has_vdiv or gap > max(11.0, fs * 1.55):
+                    groups.append([sp])
+                else:
+                    groups[-1].append(sp)
+
+            for grp in groups:
+                x0 = min(float(s["bbox"][0]) for s in grp)
+                y0 = min(float(s["bbox"][1]) for s in grp)
+                x1 = max(float(s["bbox"][2]) for s in grp)
+                y1 = max(float(s["bbox"][3]) for s in grp)
+                parts: list[str] = []
+                for gi, sp in enumerate(grp):
+                    t = (sp.get("text") or "").replace("\xa0", " ").replace("\xad", "-")
+                    if gi > 0:
+                        g_gap = float(sp["bbox"][0]) - float(grp[gi - 1]["bbox"][2])
+                        if g_gap > float(sp.get("size", 10.0)) * 0.16 and not (parts[-1].endswith(" ") or t.startswith(" ")):
+                            parts.append(" ")
+                    parts.append(t)
+                txt = "".join(parts).strip()
+                if not txt:
+                    continue
+                dom_span = max(grp, key=lambda s: len((s.get("text") or "").strip()))
+                st = _analyze_span_style(dom_span, font_xref_map)
+                raw_segs.append(
+                    {
+                        "bbox": (x0, y0, x1, y1),
+                        "text": txt,
+                        "spans": grp,
+                        "style": st,
+                        "cy": (y0 + y1) / 2.0,
+                    }
+                )
+
+    if not raw_segs:
+        return []
+
+    # Reagrupa fragmentos contíguos na mesma linha visual (ex.: palavra em negrito no meio de frase) sem cruzar divisórias/colunas
+    raw_segs.sort(key=lambda s: (round(s["cy"], 1), s["bbox"][0]))
+    merged: list[dict] = []
+    for seg in raw_segs:
+        if merged:
+            prev = merged[-1]
+            p_b = prev["bbox"]
+            c_b = seg["bbox"]
+            min_h = min(p_b[3] - p_b[1], c_b[3] - c_b[1])
+            same_baseline = abs(seg["cy"] - prev["cy"]) <= max(2.0, min_h * 0.45)
+            gap = c_b[0] - p_b[2]
+            fs = max(prev["style"]["font_size"], seg["style"]["font_size"])
+            if same_baseline and -2.0 <= gap <= max(8.0, fs * 1.15) and abs(prev["style"]["font_size"] - seg["style"]["font_size"]) <= 2.0:
+                y0 = min(p_b[1], c_b[1])
+                y1 = max(p_b[3], c_b[3])
+                if _has_vertical_divider_between(v_lines, p_b[2], c_b[0], y0, y1) is None:
+                    joiner = " " if gap > fs * 0.15 else ""
+                    new_spans = prev["spans"] + seg["spans"]
+                    dom_span = max(new_spans, key=lambda s: len((s.get("text") or "").strip()))
+                    merged[-1] = {
+                        "bbox": (min(p_b[0], c_b[0]), y0, max(p_b[2], c_b[2]), y1),
+                        "text": (prev["text"] + joiner + seg["text"]).strip(),
+                        "spans": new_spans,
+                        "style": _analyze_span_style(dom_span, font_xref_map),
+                        "cy": (y0 + y1) / 2.0,
+                    }
+                    continue
+        merged.append(seg)
+
+    for seg in merged:
+        seg["cell_rect"] = _find_enclosing_cell(seg["bbox"], h_lines, v_lines, page.rect)
+        seg["has_row_sibling"] = False
+        seg["left_sibling_x1"] = None
+        seg["right_sibling_x0"] = None
+
+    # Mapeia vizinhos horizontais na mesma linha visual (protege tabelas sem bordas contra fusão vertical entre linhas!)
+    n = len(merged)
+    for i in range(n):
+        a = merged[i]
+        ab = a["bbox"]
+        ah = max(4.0, ab[3] - ab[1])
+        for j in range(n):
+            if i == j:
+                continue
+            b = merged[j]
+            bb = b["bbox"]
+            bh = max(4.0, bb[3] - bb[1])
+            if abs(a["cy"] - b["cy"]) > max(2.5, min(ah, bh) * 0.65):
+                continue
+            if bb[2] <= ab[0] + 1.0:
+                a["has_row_sibling"] = True
+                if a["left_sibling_x1"] is None or bb[2] > a["left_sibling_x1"]:
+                    a["left_sibling_x1"] = bb[2]
+            elif bb[0] >= ab[2] - 1.0:
+                a["has_row_sibling"] = True
+                if a["right_sibling_x0"] is None or bb[0] < a["right_sibling_x0"]:
+                    a["right_sibling_x0"] = bb[0]
+
+    return merged
+
+
+def _can_merge_vertical_segments(
+    group: list[dict],
+    cand: dict,
+    h_lines: list[tuple[float, float, float]],
+    v_lines: list[tuple[float, float, float]],
+) -> bool:
+    """Decide se `cand` é continuação natural de parágrafo do último segmento de `group`, sem mesclar colunas, linhas de tabela nem rótulo+valor."""
+    prev = group[-1]
+    pb = prev["bbox"]
+    cb = cand["bbox"]
+
+    # Deve estar abaixo do segmento anterior
+    if cand["cy"] <= prev["cy"] + 2.0:
+        return False
+
+    ps = prev["style"]
+    cs = cand["style"]
+    max_fs = max(ps["font_size"], cs["font_size"], 6.0)
+    dy_gap = cb[1] - pb[3]
+    dy_step = cb[1] - pb[1]
+    if dy_gap < -2.5 or dy_gap > max(5.5, max_fs * 0.72) or dy_step > max_fs * 1.95:
+        return False
+
+    # Valores isolados (moeda, números, datas, CPF/CNPJ, códigos) NUNCA se fundem verticalmente em nenhum tipo de PDF
+    prev_txt = prev["text"].strip()
+    cand_txt = cand["text"].strip()
+    if _is_standalone_field_value(prev_txt) or _is_standalone_field_value(cand_txt):
+        return False
+
+    # Tipografia compatível (família, tamanho, negrito, itálico e cor)
+    if ps["resolved_font"] != cs["resolved_font"]:
+        return False
+    if abs(ps["font_size"] - cs["font_size"]) > 1.2:
+        return False
+    if ps["bold"] != cs["bold"] or ps["italic"] != cs["italic"]:
+        return False
+    if sum(abs(a - b) for a, b in zip(ps["color_rgb"], cs["color_rgb"])) > 0.15:
+        return False
+
+    # Não pode cruzar divisória horizontal de tabela
+    x_min = min(pb[0], cb[0])
+    x_max = max(pb[2], cb[2])
+    if _has_horizontal_divider_between(h_lines, prev["cy"], cand["cy"], x_min, x_max) is not None:
+        return False
+
+    # Se um dos dois está dentro de célula delimitada, ambos precisam estar na mesma célula [cx0, cy0, cx1, cy1]
+    p_cell = prev.get("cell_rect")
+    c_cell = cand.get("cell_rect")
+    if (p_cell is None) != (c_cell is None):
+        return False
+    if p_cell is not None and c_cell is not None:
+        if abs(p_cell[0] - c_cell[0]) > 3.0 or abs(p_cell[2] - c_cell[2]) > 3.0:
+            return False
+        if abs(p_cell[1] - c_cell[1]) > 3.0 or abs(p_cell[3] - c_cell[3]) > 3.0:
+            return False
+
+    # Proteção para tabelas SEM bordas: se a linha candidata possui outra coluna na mesma linha horizontal, ela inicia um novo registro!
+    if cand.get("has_row_sibling"):
+        return False
+
+    # Precisa haver sobreposição horizontal e alinhamento compatível
+    h_overlap = min(pb[2], cb[2]) - max(pb[0], cb[0])
+    if h_overlap <= 0.0:
+        return False
+    if _has_vertical_divider_between(v_lines, min(pb[0], cb[0]), max(pb[0], cb[0]), pb[1], cb[3]) is not None:
+        return False
+
+    left_diff = abs(cb[0] - pb[0])
+    right_diff = abs(cb[2] - pb[2])
+    center_diff = abs(((cb[0] + cb[2]) / 2.0) - ((pb[0] + pb[2]) / 2.0))
+    # Permite recuo clássico de 1ª linha (até 48pt) apenas quando a 1ª linha é larga e realmente quebrou
+    is_first_line_indent = (
+        len(group) == 1
+        and 4.0 <= (pb[0] - cb[0]) <= 48.0
+        and (pb[2] - pb[0]) >= 120.0
+    )
+    if not (left_diff <= max(20.0, max_fs * 2.5) or is_first_line_indent or right_diff <= 5.0 or center_diff <= 7.0):
+        return False
+
+    # Não mescla rótulo terminado em ":" com o valor abaixo, nem novo item numerado de tabela
+    if prev_txt.endswith(":"):
+        return False
+    if (p_cell is not None or prev.get("has_row_sibling")) and re.match(r"^\d+\.\s+", cand_txt):
+        return False
+
+    # Regra anti-fusão de Rótulo + Valor dentro de célula ou coluna tabular (com ou sem bordas):
+    # Só agrupa verticalmente se a linha anterior realmente alcançou perto do limite direito da coluna (quebra automática).
+    col_right_limit: float | None = None
+    if p_cell is not None:
+        col_right_limit = p_cell[2]
+    elif prev.get("right_sibling_x0") is not None:
+        col_right_limit = float(prev["right_sibling_x0"]) - 6.0
+
+    if col_right_limit is not None:
+        avail_w = max(10.0, col_right_limit - pb[0])
+        fill_ratio = (pb[2] - pb[0]) / avail_w
+        first_word = cand_txt.split()[0] if cand_txt.split() else ""
+        est_first_w = len(first_word) * max_fs * 0.52
+        remaining = (col_right_limit - 4.0) - pb[2]
+        if fill_ratio < 0.48:
+            return False
+        if fill_ratio < 0.72 and remaining > max(est_first_w + 10.0, avail_w * 0.24):
+            return False
+
+    return True
+
+
 def get_text_blocks(
     session: PDFDocumentSession,
     page_index: int,
     mode: str = "paragraph",  # "paragraph" | "line"
 ) -> list[EditableTextBlock]:
     page = session.doc[page_index]
-    data = page.get_text("dict")
     font_xref_map = _build_page_font_xref_map(page)
+    h_lines, v_lines = _extract_page_dividers(page)
+    segments = _extract_atomic_segments(page, font_xref_map, h_lines, v_lines)
+    if not segments:
+        return []
+
+    groups: list[list[dict]] = []
+    if mode == "line":
+        groups = [[seg] for seg in segments]
+    else:
+        for seg in segments:
+            placed = False
+            # Procura o grupo aberto mais próximo verticalmente acima na mesma coluna
+            best_gi = -1
+            best_dy = 1e9
+            for gi in range(len(groups) - 1, -1, -1):
+                g_last = groups[gi][-1]
+                dy = seg["bbox"][1] - g_last["bbox"][3]
+                if dy > 45.0:
+                    continue
+                if _can_merge_vertical_segments(groups[gi], seg, h_lines, v_lines):
+                    if dy < best_dy:
+                        best_dy = dy
+                        best_gi = gi
+            if best_gi >= 0:
+                groups[best_gi].append(seg)
+                placed = True
+            if not placed:
+                groups.append([seg])
+
+    # Ordena blocos em ordem de leitura limpa (topo -> base, esquerda -> direita)
+    groups.sort(key=lambda grp: (round(grp[0]["bbox"][1] / 3.0), grp[0]["bbox"][0]))
+
+    # Coleta as bordas direitas de blocos numéricos/monetários de linha única para detectar colunas alinhadas à direita mesmo SEM bordas
+    numeric_right_edges: list[tuple[int, float]] = []
+    for g_idx, grp in enumerate(groups):
+        if len(grp) == 1 and _is_numeric_or_currency_value(grp[0]["text"]):
+            numeric_right_edges.append((g_idx, grp[0]["bbox"][2]))
+
     result: list[EditableTextBlock] = []
-    idx = 0
-
-    for block in data.get("blocks", []):
-        if block.get("type") != 0:
+    for idx, grp in enumerate(groups):
+        bbox = (
+            min(s["bbox"][0] for s in grp),
+            min(s["bbox"][1] for s in grp),
+            max(s["bbox"][2] for s in grp),
+            max(s["bbox"][3] for s in grp),
+        )
+        line_texts = [s["text"] for s in grp]
+        full_text = _reflow_paragraph_lines(grp, line_texts, bbox)
+        if not full_text:
             continue
-        lines = block.get("lines", [])
-        if not lines:
+
+        span_weights: list[tuple[int, dict]] = []
+        for s in grp:
+            for sp in s["spans"]:
+                w = len((sp.get("text") or "").strip())
+                if w > 0:
+                    span_weights.append((w, sp))
+        if not span_weights:
             continue
 
-        if mode == "line":
-            for ln in lines:
-                spans = ln.get("spans", [])
-                if not spans:
+        _, dom_span = max(span_weights, key=lambda item: item[0])
+        st = _analyze_span_style(dom_span, font_xref_map)
+
+        line_h_ratio = 1.22
+        if len(grp) >= 2 and st["font_size"] > 1.0:
+            steps = [
+                grp[i + 1]["bbox"][1] - grp[i]["bbox"][1]
+                for i in range(len(grp) - 1)
+                if grp[i + 1]["bbox"][1] > grp[i]["bbox"][1] + 2.0
+            ]
+            if steps:
+                avg_step = sum(steps) / len(steps)
+                line_h_ratio = max(1.05, min(1.75, avg_step / st["font_size"]))
+
+        cell_rect = grp[0].get("cell_rect")
+        if cell_rect is not None and any(s.get("cell_rect") != cell_rect for s in grp[1:]):
+            cell_rect = None
+
+        # Verifica se existe outro campo na mesma linha horizontal dentro da mesma célula (ex.: "EXERCÍCIO:" e "2027")
+        has_row_sibling_in_cell = False
+        if cell_rect is not None and len(grp) == 1:
+            g_cy = grp[0]["cy"]
+            g_h = max(4.0, bbox[3] - bbox[1])
+            for other_idx, other_grp in enumerate(groups):
+                if other_idx == idx:
                     continue
-                txt = "".join(s.get("text", "") for s in spans).replace("\xa0", " ").replace("\xad", "-").strip()
-                if not txt:
-                    continue
-                dom_span = max(spans, key=lambda s: len((s.get("text") or "").strip()))
-                st = _analyze_span_style(dom_span, font_xref_map)
-                result.append(
-                    EditableTextBlock(
-                        block_index=idx,
-                        rect=tuple(ln["bbox"]),
-                        text=txt,
-                        font_name=st["resolved_font"],
-                        font_size=st["font_size"],
-                        color_rgb=st["color_rgb"],
-                        bold=st["bold"],
-                        italic=st["italic"],
-                        serif=st["serif"],
-                        monospace=st["monospace"],
-                        align="left",
-                        line_height=1.22,
-                        raw_font_name=st["raw_font"],
-                        font_xref=st["font_xref"],
-                    )
-                )
-                idx += 1
-        else:
-            line_texts = []
-            non_empty_lines = []
-            span_weights: list[tuple[int, dict]] = []
-            for ln in lines:
-                spans = ln.get("spans", [])
-                for sp in spans:
-                    w = len((sp.get("text") or "").strip())
-                    if w > 0:
-                        span_weights.append((w, sp))
-                lt = "".join(s.get("text", "") for s in spans).replace("\xa0", " ").replace("\xad", "-")
-                if lt.strip():
-                    line_texts.append(lt)
-                    non_empty_lines.append(ln)
-            bbox = tuple(block["bbox"])
-            full_text = _reflow_paragraph_lines(non_empty_lines, line_texts, bbox)
-            if not full_text or not span_weights:
-                continue
+                if other_grp[0].get("cell_rect") == cell_rect:
+                    o_cy = other_grp[0]["cy"]
+                    if abs(o_cy - g_cy) <= g_h * 0.65:
+                        has_row_sibling_in_cell = True
+                        break
 
-            # Escolhe o span dominante por quantidade de caracteres (evita pegar bullet ou primeira letra em negrito)
-            _, dom_span = max(span_weights, key=lambda item: item[0])
-            st = _analyze_span_style(dom_span, font_xref_map)
+        inferred_align, first_indent = _infer_block_alignment_and_indent(
+            grp,
+            bbox,
+            cell_rect=cell_rect,
+            has_row_sibling_in_cell=has_row_sibling_in_cell,
+        )
 
-            # Calcula line-height real entre linhas do bloco
-            line_h_ratio = 1.22
-            if len(non_empty_lines) >= 2 and st["font_size"] > 1.0:
-                steps = [
-                    non_empty_lines[i + 1]["bbox"][1] - non_empty_lines[i]["bbox"][1]
-                    for i in range(len(non_empty_lines) - 1)
-                    if non_empty_lines[i + 1]["bbox"][1] > non_empty_lines[i]["bbox"][1] + 2.0
-                ]
-                if steps:
-                    avg_step = sum(steps) / len(steps)
-                    line_h_ratio = max(1.05, min(1.75, avg_step / st["font_size"]))
+        # Em tabelas SEM bordas, infere alinhamento à direita para colunas de valores numéricos/monetários e cria limites virtuais seguros
+        if cell_rect is None and len(grp) == 1:
+            seg0 = grp[0]
+            left_sib = seg0.get("left_sibling_x1")
+            right_sib = seg0.get("right_sibling_x0")
+            if _is_numeric_or_currency_value(full_text):
+                col_aligned_peers = sum(1 for oi, rx in numeric_right_edges if oi != idx and abs(rx - bbox[2]) <= 2.5)
+                if col_aligned_peers >= 1 or (left_sib is not None and (bbox[0] - left_sib) >= 25.0):
+                    inferred_align = "right"
+                    v_x0 = (left_sib + 6.0) if left_sib is not None else max(4.0, bbox[2] - max(120.0, (bbox[2] - bbox[0]) * 2.5))
+                    v_x1 = min(page.rect.width - 2.0, (right_sib - 6.0) if right_sib is not None else (bbox[2] + 2.0))
+                    if v_x1 > v_x0 + 14.0:
+                        cell_rect = (round(v_x0, 2), round(bbox[1] - 1.0, 2), round(v_x1, 2), round(bbox[3] + 1.0, 2))
+            elif right_sib is not None and (right_sib - bbox[2]) >= 10.0:
+                # Limite virtual direito impede que texto da coluna esquerda invada a coluna da direita em tabelas sem bordas
+                v_x0 = (left_sib + 6.0) if left_sib is not None else max(0.0, bbox[0] - 2.0)
+                v_x1 = right_sib - 6.0
+                if v_x1 > v_x0 + 14.0:
+                    cell_rect = (round(v_x0, 2), round(bbox[1] - 1.0, 2), round(v_x1, 2), round(bbox[3] + 1.0, 2))
 
-            inferred_align, first_indent = _infer_block_alignment_and_indent(non_empty_lines, bbox)
-            result.append(
-                EditableTextBlock(
-                    block_index=idx,
-                    rect=bbox,
-                    text=full_text,
-                    font_name=st["resolved_font"],
-                    font_size=st["font_size"],
-                    color_rgb=st["color_rgb"],
-                    bold=st["bold"],
-                    italic=st["italic"],
-                    serif=st["serif"],
-                    monospace=st["monospace"],
-                    align=inferred_align,
-                    line_height=round(line_h_ratio, 2),
-                    first_line_indent=first_indent,
-                    raw_font_name=st["raw_font"],
-                    font_xref=st["font_xref"],
-                )
+        result.append(
+            EditableTextBlock(
+                block_index=idx,
+                rect=bbox,
+                text=full_text,
+                font_name=st["resolved_font"],
+                font_size=st["font_size"],
+                color_rgb=st["color_rgb"],
+                bold=st["bold"],
+                italic=st["italic"],
+                serif=st["serif"],
+                monospace=st["monospace"],
+                align=inferred_align,
+                line_height=round(line_h_ratio, 2),
+                first_line_indent=first_indent,
+                raw_font_name=st["raw_font"],
+                font_xref=st["font_xref"],
+                cell_rect=cell_rect,
             )
-            idx += 1
+        )
 
     return result
+
+
+def _needs_opaque_bg_fill(page: fitz.Page, rect: fitz.Rect) -> bool:
+    """Retorna True apenas se a área for texto OCR invisível sobre imagem digitalizada (evita pintar retângulo branco sobre bordas de tabela)."""
+    try:
+        area = max(1.0, rect.width * rect.height)
+        covered_by_image = False
+        for img in page.get_images(full=True):
+            xref = img[0]
+            for ir in page.get_image_rects(xref):
+                inter = ir & rect
+                if not inter.is_empty and (inter.width * inter.height) / area >= 0.55:
+                    covered_by_image = True
+                    break
+            if covered_by_image:
+                break
+        if not covered_by_image:
+            return False
+
+        # Se há imagem atrás, só pinta fundo opaco caso o texto na área seja camada OCR invisível (type == 3)
+        traces = page.get_texttrace()
+        saw_any = False
+        saw_visible = False
+        for tr in traces:
+            tb = fitz.Rect(tr["bbox"])
+            if not (tb & rect).is_empty:
+                saw_any = True
+                if tr.get("type", 0) != 3:
+                    saw_visible = True
+                    break
+        if saw_any and saw_visible:
+            return False
+        return True
+    except Exception:
+        return False
 
 
 def edit_text_block(
@@ -727,24 +1476,76 @@ def edit_text_block(
     raw_font_name: str = "",
     use_embedded_font: bool = False,
     bg_fill: tuple[float, float, float] | str | None = "auto",
+    cell_rect: tuple[float, float, float, float] | None = None,
 ) -> None:
     session.push_undo_state()
     page = session.doc[page_index]
-    erase_rect = fitz.Rect(old_rect) + (-1.0, -1.0, 1.0, 1.0)
-    eff_bg = sample_background_color(page, fitz.Rect(old_rect)) if bg_fill == "auto" else bg_fill
+    old_r = fitz.Rect(old_rect)
+
+    # Detecta célula envolvente caso não tenha sido fornecida (para manter bordas e alinhamento perfeitos)
+    eff_cell = cell_rect
+    if eff_cell is None:
+        h_lines, v_lines = _extract_page_dividers(page)
+        eff_cell = _find_enclosing_cell(old_rect, h_lines, v_lines, page.rect)
+
+    # Apagamento justo ao redor do texto antigo (nunca invade linhas vizinhas nem bordas da célula)
+    erase_rect = fitz.Rect(old_r.x0 - 0.6, old_r.y0 - 0.35, old_r.x1 + 0.6, old_r.y1 + 0.35)
+    if eff_cell is not None:
+        cx0, cy0, cx1, cy1 = eff_cell
+        erase_rect = fitz.Rect(
+            max(cx0 + 0.4, erase_rect.x0) if old_r.x0 >= cx0 else erase_rect.x0,
+            max(cy0 + 0.3, erase_rect.y0) if old_r.y0 >= cy0 else erase_rect.y0,
+            min(cx1 - 0.4, erase_rect.x1) if old_r.x1 <= cx1 else erase_rect.x1,
+            min(cy1 - 0.3, erase_rect.y1) if old_r.y1 <= cy1 else erase_rect.y1,
+        )
+
+    # Em PDFs digitais usa fill=False (remoção vetorial transparente que preserva 100% das bordas e fundos da tabela!)
+    if bg_fill == "auto":
+        eff_bg: tuple[float, float, float] | bool | None = (
+            sample_background_color(page, old_r) if _needs_opaque_bg_fill(page, old_r) else False
+        )
+    else:
+        eff_bg = False if bg_fill is None else bg_fill
+
     page.add_redact_annot(erase_rect, fill=eff_bg)
     page.apply_redactions(
         images=fitz.PDF_REDACT_IMAGE_NONE,
         graphics=fitz.PDF_REDACT_LINE_ART_NONE,
     )
+
     if new_text.strip():
-        target = fitz.Rect(new_rect if new_rect else old_rect)
-        target = fitz.Rect(
-            target.x0,
-            max(0.0, target.y0 - 0.5),
-            max(target.x1 + 3.0, target.x0 + 60.0),
-            max(target.y1 + 4.0, target.y0 + font_size * 1.6),
-        )
+        base = fitz.Rect(new_rect if new_rect else old_rect)
+        is_single_line = ("\n" not in new_text.strip()) and (base.height <= font_size * 1.85)
+        eff_lh = 1.05 if is_single_line else line_height
+
+        if align == "right":
+            tx1 = min(page.rect.width - 1.5, base.x1 + 1.0)
+            if eff_cell is not None and eff_cell[0] < base.x0:
+                tx0 = max(2.0, min(base.x0, eff_cell[0] + 2.5))
+            else:
+                tx0 = max(4.0, min(base.x0, tx1 - max(140.0, base.width * 2.5)))
+        elif align == "center":
+            if eff_cell is not None and (eff_cell[2] - eff_cell[0]) >= base.width + 4.0:
+                tx0 = max(2.0, eff_cell[0] + 2.5)
+                tx1 = min(page.rect.width - 2.0, eff_cell[2] - 2.5)
+            else:
+                half = max(base.width / 2.0 + 12.0, 40.0)
+                mid = (base.x0 + base.x1) / 2.0
+                tx0 = max(4.0, mid - half)
+                tx1 = min(page.rect.width - 4.0, mid + half)
+        else:
+            tx0 = max(0.0, base.x0 - (1.0 if is_single_line else 0.0))
+            if eff_cell is not None and eff_cell[2] > base.x1:
+                tx1 = min(page.rect.width - 2.0, max(base.x1 + 2.0, eff_cell[2] - 2.5))
+            else:
+                tx1 = min(page.rect.width - 4.0, max(base.x1 + 3.0, base.x0 + 60.0))
+
+        ty0 = max(0.0, base.y0 + (0.35 if is_single_line else -0.5))
+        ty1 = max(base.y1 + (2.5 if is_single_line else 4.0), ty0 + font_size * (1.45 if is_single_line else 1.6))
+        if eff_cell is not None and is_single_line:
+            ty1 = min(max(ty1, eff_cell[3] - 0.3), ty0 + max(font_size * 1.65, eff_cell[3] - ty0 + 2.0))
+
+        target = fitz.Rect(tx0, ty0, max(tx0 + 16.0, tx1), ty1)
         _insert_rich_text(
             page,
             target,
@@ -757,7 +1558,7 @@ def edit_text_block(
             italic=italic,
             underline=underline,
             strikeout=strikeout,
-            line_height=line_height,
+            line_height=eff_lh,
             first_line_indent=first_line_indent,
             serif=serif,
             monospace=monospace,
