@@ -6,6 +6,7 @@ import datetime as dt
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
+import unicodedata
 
 
 class PDFParseError(RuntimeError):
@@ -382,3 +383,82 @@ def format_brl(value: Decimal | float) -> str:
     neg = dec < 0
     s = f"{abs(dec):,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
     return f"-{s}" if neg else s
+
+
+_REDUNDANT_BANK_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"PIX\s+(?:ENVIADO|RECEBIDO|TRANSF|TRANSFERENCIA)\s*[-:|]?\s*"
+    r"|PAGAMENTO\s+(?:EFETUADO|DE\s+BOLETO|BOLETO|TITULO)\s*[-:|]?\s*"
+    r"|TRANSFERENCIA\s+(?:ENVIADA|RECEBIDA|BANCARIA|TED|DOC)\s*[-:|]?\s*"
+    r"|DEBITO\s+AUTOMATICO\s*[-:|]?\s*"
+    r"|COMPRA\s+NO\s+DEBITO\s*[-:|]?\s*"
+    r")+",
+    flags=re.IGNORECASE,
+)
+
+
+def standardize_ofx_memo(
+    text: str,
+    uppercase: bool = True,
+    strip_accents: bool = True,
+    remove_redundant_prefixes: bool = False,
+) -> str:
+    """Padroniza histórico (MEMO) para importação limpa em sistemas contábeis (ex.: Domínio Sistemas)."""
+    s = sanitize_ofx_memo(text)
+    if strip_accents:
+        nfd = unicodedata.normalize("NFD", s)
+        s = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+    if uppercase:
+        s = s.upper()
+    if remove_redundant_prefixes:
+        trimmed = _REDUNDANT_BANK_PREFIX_RE.sub("", s).strip(" -:|")
+        if len(trimmed) >= 3:
+            s = trimmed
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return sanitize_ofx_memo(s)
+
+
+def merge_ofx_statements(statements: list[OFXStatement]) -> OFXStatement:
+    """Unifica múltiplos extratos (ex.: 12 meses de um ano) em 1 único OFX consolidado em ordem cronológica e com FITIDs únicos."""
+    valid = [st for st in statements if st is not None and st.count > 0]
+    if not valid:
+        raise ValueError("Nenhum extrato válido com lançamentos para unificar.")
+
+    ordered = sorted(valid, key=lambda st: (st.effective_dt_start, st.effective_dt_end))
+    first = ordered[0]
+    last = ordered[-1]
+
+    merged_txs: list[OFXTransaction] = []
+    for st in ordered:
+        for tx in st.transactions:
+            merged_txs.append(
+                OFXTransaction(
+                    date=tx.date,
+                    amount=tx.amount,
+                    memo=tx.memo,
+                    trntype=tx.trntype,
+                    fitid="",
+                    checknum="",
+                    name=tx.name,
+                )
+            )
+    merged_txs.sort(key=lambda t: t.date)
+
+    merged = OFXStatement(
+        bank_id=first.bank_id,
+        bank_name=first.bank_name,
+        branch_id=first.branch_id,
+        acct_id=first.acct_id,
+        acct_type=first.acct_type,
+        currency=first.currency,
+        dt_start=min(st.effective_dt_start for st in ordered),
+        dt_end=max(st.effective_dt_end for st in ordered),
+        opening_balance=first.opening_balance,
+        closing_balance=last.closing_balance,
+        transactions=merged_txs,
+        parser_id="merged",
+        parser_label=f"Consolidado ({len(ordered)} extratos)",
+        source_file=first.source_file,
+    )
+    merged.assign_unique_fitids(force=True)
+    return merged

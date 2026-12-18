@@ -635,6 +635,11 @@ class MainWindow(QMainWindow):
         c.point_clicked.connect(self._on_canvas_point)
         c.ink_finished.connect(self._on_canvas_ink)
         c.text_block_clicked.connect(self._on_text_block_clicked)
+        c.text_block_moved.connect(self._on_text_block_moved)
+        c.text_block_deleted.connect(self._on_text_block_deleted)
+        c.text_block_duplicated.connect(self._on_text_block_duplicated)
+        c.image_moved_or_resized.connect(self._on_image_moved_or_resized)
+        c.image_deleted.connect(self._on_image_deleted)
         c.inline_text_committed.connect(self._on_inline_text_committed)
         c.form_field_clicked.connect(self._on_form_field_clicked)
         c.text_selected.connect(self._on_text_selected)
@@ -854,7 +859,10 @@ class MainWindow(QMainWindow):
             if tab.view_stack.currentIndex() == 1:
                 tab.toggle_grid_mode(False)
             tab.set_active_tool(tool_id)
-        self._set_status("")
+        if tool_id == "edit_text":
+            self._set_status("Modo Editar: clique em campo azul/vazio para digitar, arraste para mover (Alt+Setas 1pt • Shift trava eixo • Alt desliga ímã) ou clique em imagens/assinaturas.")
+        else:
+            self._set_status("")
 
     # ------------------------------------------------------------------
     # Despacho Central de Todas as Ações da Ribbon e Menus
@@ -950,7 +958,10 @@ class MainWindow(QMainWindow):
                 self.showFullScreen()
         elif action_id == "escape_mode":
             tab = self.current_doc_tab()
-            if tab and tab.canvas.has_active_inline_editor():
+            if tab and tab.canvas.has_active_block_move():
+                tab.canvas.cancel_block_move()
+                self._set_status("Movimentação de bloco cancelada.")
+            elif tab and tab.canvas.has_active_inline_editor():
                 tab.canvas.cancel_inline_text_edit()
                 self._set_status("Edição de texto cancelada.")
             elif self.isFullScreen():
@@ -1051,6 +1062,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Achatar PDF", "Anotações e campos de formulário fundidos ao documento.")
         elif action_id in ("export_word", "export_excel", "export_ppt", "export_images", "export_txt", "export_other", "export_pdfa", "export_tables_csv"):
             self._export_current_pdf(action_id)
+        elif action_id == "validate_pdfa":
+            self._validate_pdfa_current()
         elif action_id == "run_ocr":
             self._run_ocr_dialog()
         elif action_id == "form_auto_recognize":
@@ -1116,6 +1129,167 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(final_text)
         extra = " (recuperado via OCR de fonte com codificação especial)" if recovered else ""
         self._set_status(f"Texto copiado para a área de transferência ({len(final_text)} caracteres){extra}.")
+
+    def _on_text_block_moved(
+        self,
+        page_index: int,
+        blk: edit_engine.EditableTextBlock,
+        new_rect: tuple[float, float, float, float],
+    ) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        _, sess = req
+        edit_engine.move_text_block(sess, page_index, blk, new_rect)
+        self._refresh_current_document()
+        self._set_status(
+            f"Campo movido livremente preservando fonte ({blk.font_name}, {blk.font_size:.1f}pt) — Ctrl+Z desfaz."
+        )
+
+    def _on_text_block_deleted(
+        self,
+        page_index: int,
+        old_rect: tuple[float, float, float, float],
+        cell_rect: object,
+    ) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        _, sess = req
+        edit_engine.edit_text_block(
+            sess,
+            page_index,
+            old_rect=old_rect,
+            new_text="",
+            cell_rect=cell_rect if isinstance(cell_rect, tuple) else None,
+        )
+        self._refresh_current_document()
+        self._set_status("Bloco de texto excluído preservando bordas (Ctrl+Z desfaz).")
+
+    def _on_text_block_duplicated(
+        self,
+        page_index: int,
+        target_rect: tuple[float, float, float, float],
+        payload: dict[str, Any],
+    ) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        _, sess = req
+        txt = str(payload.get("text") or "").strip()
+        if not txt:
+            return
+        fake_blk = edit_engine.EditableTextBlock(
+            block_index=-1,
+            rect=target_rect,
+            text=txt,
+            font_name=str(payload.get("font_family") or "Arial"),
+            font_size=float(payload.get("font_size") or 10.0),
+            color_rgb=tuple(payload.get("color_rgb") or (0.0, 0.0, 0.0)),
+            bold=bool(payload.get("bold", False)),
+            italic=bool(payload.get("italic", False)),
+            serif=bool(payload.get("serif", False)),
+            monospace=bool(payload.get("monospace", False)),
+            align=str(payload.get("align") or "left"),
+            line_height=float(payload.get("line_height") or 1.22),
+            first_line_indent=float(payload.get("first_line_indent") or 0.0),
+            raw_font_name=str(payload.get("raw_font_name") or ""),
+            font_xref=int(payload.get("source_font_xref") or 0),
+        )
+        gap_y = max(11.0, fake_blk.font_size * 1.05)
+        dy = (target_rect[3] - target_rect[1]) + gap_y
+        edit_engine.duplicate_text_block(sess, page_index, fake_blk, dx=0.0, dy=dy, text_override=txt)
+        self._refresh_current_document()
+        self._set_status("Bloco duplicado mantendo fonte e estilo originais (arraste para reposicionar).")
+
+    def _on_image_moved_or_resized(
+        self,
+        page_index: int,
+        xref: int,
+        old_rect: tuple[float, float, float, float],
+        new_rect: tuple[float, float, float, float],
+    ) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        _, sess = req
+        try:
+            edit_engine.move_or_resize_image(sess, page_index, xref, old_rect, new_rect)
+            self._refresh_current_document()
+            self._set_status("Imagem/assinatura reposicionada preservando transparência (Ctrl+Z desfaz).")
+        except Exception as exc:
+            QMessageBox.warning(self, "Editar Imagem", f"Não foi possível reposicionar a imagem:\n{exc}")
+
+    def _on_image_deleted(self, page_index: int, xref: int) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        _, sess = req
+        try:
+            edit_engine.delete_image(sess, page_index, xref)
+            self._refresh_current_document()
+            self._set_status("Imagem/assinatura removida (Ctrl+Z desfaz).")
+        except Exception as exc:
+            QMessageBox.warning(self, "Remover Imagem", f"Não foi possível remover a imagem:\n{exc}")
+
+    def _validate_pdfa_current(self) -> dict[str, Any] | None:
+        req = self._require_session()
+        if not req:
+            return None
+        _, sess = req
+        tmp_path: Path | None = None
+        try:
+            if sess.file_path and not sess.modified and Path(sess.file_path).exists():
+                check_path = sess.file_path
+            else:
+                tmp_path = Path(tempfile.gettempdir()) / f"pdfa_check_{id(sess)}.pdf"
+                sess.doc.save(str(tmp_path))
+                check_path = str(tmp_path)
+
+            rep = convert_engine.verify_pdfa_compliance(check_path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Validar PDF/A", f"Erro ao inspecionar o documento:\n{exc}")
+            return None
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        std = rep.get("standard") or "Não declarado"
+        checks = [
+            f"• Padrão declarado (XMP): {std}",
+            f"• Perfil de cor ICC (OutputIntent): {'OK (' + (rep.get('icc_version') or 'sRGB') + ')' if rep.get('has_output_intent') and rep.get('icc_valid') else 'Ausente / Inválido'}",
+            f"• Fontes 100% incorporadas: {'Sim' if rep.get('all_fonts_embedded') else 'Não (' + ', '.join(rep.get('unembedded_fonts') or []) + ')'}",
+            f"• Sem criptografia: {'Sim' if not rep.get('is_encrypted') else 'Não (protegido por senha)'}",
+            f"• Sem JavaScript: {'Sim' if not rep.get('has_javascript') else 'Não'}",
+        ]
+        summary_block = "\n".join(checks)
+
+        if rep.get("compliant"):
+            self._set_status(f"Validação PDF/A: aprovado ({std}).")
+            QMessageBox.information(
+                self,
+                f"Validação PDF/A — {APP_NAME}",
+                f"✔ DOCUMENTO APROVADO ({std})!\n\n"
+                f"O arquivo atende às regras estruturais exigidas por Junta Comercial, PJe, SEI e veraPDF:\n\n"
+                f"{summary_block}",
+            )
+        else:
+            viols = "\n".join(f"  ✖ {v}" for v in (rep.get("violations") or []))
+            self._set_status(f"Validação PDF/A: {len(rep.get('violations') or [])} pendência(s) encontrada(s).")
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle(f"Validação PDF/A — {APP_NAME}")
+            box.setText(f"Este PDF ainda NÃO atende ao padrão PDF/A ({len(rep.get('violations') or [])} pendência(s)).")
+            box.setInformativeText(f"Resumo:\n{summary_block}\n\nPendências encontradas:\n{viols}")
+            btn_conv = box.addButton("Converter para PDF/A Agora", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Fechar", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is btn_conv:
+                self._export_current_pdf("export_pdfa")
+        return rep
 
     def _on_text_block_clicked(self, page_index: int, blk: edit_engine.EditableTextBlock) -> None:
         req = self._require_session()
@@ -1208,9 +1382,15 @@ class MainWindow(QMainWindow):
                     italic=payload["italic"],
                     underline=payload["underline"],
                     strikeout=payload["strikeout"],
+                    line_height=payload.get("line_height", 1.22),
+                    serif=payload.get("serif", False),
+                    monospace=payload.get("monospace", False),
+                    source_font_xref=payload.get("source_font_xref", 0),
+                    raw_font_name=payload.get("raw_font_name", ""),
+                    use_embedded_font=payload.get("use_embedded_font", False),
                 )
                 self._refresh_current_document()
-                self._set_status("Novo bloco de texto inserido no PDF.")
+                self._set_status(f"Novo texto inserido no PDF ({payload['font_family']}, {payload['font_size']:.1f}pt).")
 
     def _on_form_field_clicked(self, page_index: int, fld: form_engine.FormFieldInfo) -> None:
         req = self._require_session()
@@ -1237,6 +1417,32 @@ class MainWindow(QMainWindow):
             return
         _, sess = req
         props = self.right_panel.get_props()
+
+        if self._active_tool == "edit_text":
+            tab, _ = req
+            cached = tab.canvas._text_block_cache.get(page_index)
+            defaults = edit_engine.detect_empty_click_defaults(sess, page_index, pt, cached_blocks=cached)
+            tab.canvas.begin_inline_text_edit(
+                page_index=page_index,
+                target_rect=defaults["target_rect"],
+                old_rect=None,
+                initial_text="",
+                font_family=defaults["font_family"],
+                font_size=defaults["font_size"],
+                color_rgb=defaults["color_rgb"],
+                bold=defaults["bold"],
+                italic=defaults["italic"],
+                serif=defaults["serif"],
+                monospace=defaults["monospace"],
+                line_height=defaults["line_height"],
+                raw_font_name=defaults["raw_font_name"],
+                source_font_xref=defaults["font_xref"],
+                cell_rect=defaults["cell_rect"],
+            )
+            self._set_status(
+                f"Novo texto na fonte do documento ({defaults['font_family']}, {defaults['font_size']:.1f}pt) • Ctrl+Enter aplica (Esc cancela)."
+            )
+            return
 
         if self._active_tool == "note":
             txt, ok = QInputDialog.getMultiLineText(self, "Nota Autoadesiva", "Texto da observação:")

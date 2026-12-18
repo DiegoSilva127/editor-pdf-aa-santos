@@ -178,30 +178,38 @@ namespace EditorPdfAASantosInstaller
 
         private static void CleanupRegistry()
         {
-            try
+            string[] subKeys = new[]
             {
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\EditorPDFAASantos", false);
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall\EditorPDFAASantos",
+                @"Software\Classes\Applications\Editor PDF AA Santos.exe",
+                @"Software\Classes\EditorPDFAASantos.PDF",
+                @"Software\Classes\EditorPDFAASantos.OFX",
+                @"Software\Classes\SystemFileAssociations\.pdf\shell\EditorPDFAASantos",
+                @"Software\Classes\SystemFileAssociations\.ofx\shell\EditorPDFAASantos",
+                @"Software\Classes\SystemFileAssociations\.qfx\shell\EditorPDFAASantos",
+            };
+            foreach (string sk in subKeys)
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(sk, false); } catch { }
             }
-            catch { }
-            try
+            string[,] openWithPairs = new string[,]
             {
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\EditorPDFAASantos.PDF", false);
-            }
-            catch { }
-            try
+                { @"Software\Classes\.pdf\OpenWithProgids", "EditorPDFAASantos.PDF" },
+                { @"Software\Classes\.ofx\OpenWithProgids", "EditorPDFAASantos.OFX" },
+                { @"Software\Classes\.qfx\OpenWithProgids", "EditorPDFAASantos.OFX" },
+            };
+            for (int i = 0; i < openWithPairs.GetLength(0); i++)
             {
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\SystemFileAssociations\.pdf\shell\EditorPDFAASantos", false);
-            }
-            catch { }
-            try
-            {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.pdf\OpenWithProgids", true))
+                try
                 {
-                    if (k != null)
-                        k.DeleteValue("EditorPDFAASantos.PDF", false);
+                    using (RegistryKey k = Registry.CurrentUser.OpenSubKey(openWithPairs[i, 0], true))
+                    {
+                        if (k != null)
+                            k.DeleteValue(openWithPairs[i, 1], false);
+                    }
                 }
+                catch { }
             }
-            catch { }
         }
     }
 }

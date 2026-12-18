@@ -326,7 +326,35 @@ namespace EditorPdfAASantosInstaller
         {
             string openCmd = "\"" + installedExe + "\" \"%1\"";
             string iconSpec = "\"" + installedExe + "\",0";
+            string exeName = Path.GetFileName(installedExe);
 
+            // Registro de aplicação no menu "Abrir com..." do Windows 10/11 para .pdf, .ofx e .qfx
+            using (RegistryKey appKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\" + exeName))
+            {
+                if (appKey != null)
+                {
+                    appKey.SetValue("FriendlyAppName", AppName, RegistryValueKind.String);
+                    using (RegistryKey di = appKey.CreateSubKey("DefaultIcon"))
+                    {
+                        if (di != null) di.SetValue("", iconSpec, RegistryValueKind.String);
+                    }
+                    using (RegistryKey st = appKey.CreateSubKey("SupportedTypes"))
+                    {
+                        if (st != null)
+                        {
+                            st.SetValue(".pdf", "", RegistryValueKind.String);
+                            st.SetValue(".ofx", "", RegistryValueKind.String);
+                            st.SetValue(".qfx", "", RegistryValueKind.String);
+                        }
+                    }
+                    using (RegistryKey cmd = appKey.CreateSubKey(@"shell\open\command"))
+                    {
+                        if (cmd != null) cmd.SetValue("", openCmd, RegistryValueKind.String);
+                    }
+                }
+            }
+
+            // Associação .pdf
             using (RegistryKey progId = Registry.CurrentUser.CreateSubKey(@"Software\Classes\EditorPDFAASantos.PDF"))
             {
                 if (progId != null)
@@ -355,11 +383,51 @@ namespace EditorPdfAASantosInstaller
             {
                 if (verb != null)
                 {
-                    verb.SetValue("", "Abrir no " + AppName, RegistryValueKind.String);
+                    verb.SetValue("", "Abrir com " + AppName, RegistryValueKind.String);
                     verb.SetValue("Icon", iconSpec, RegistryValueKind.String);
                     using (RegistryKey cmd = verb.CreateSubKey("command"))
                     {
                         if (cmd != null) cmd.SetValue("", openCmd, RegistryValueKind.String);
+                    }
+                }
+            }
+
+            // Associação .ofx e .qfx (Extrato Bancário OFX)
+            using (RegistryKey progOfx = Registry.CurrentUser.CreateSubKey(@"Software\Classes\EditorPDFAASantos.OFX"))
+            {
+                if (progOfx != null)
+                {
+                    progOfx.SetValue("", "Extrato Bancário OFX — " + AppName, RegistryValueKind.String);
+                    using (RegistryKey di = progOfx.CreateSubKey("DefaultIcon"))
+                    {
+                        if (di != null) di.SetValue("", iconSpec, RegistryValueKind.String);
+                    }
+                    using (RegistryKey cmd = progOfx.CreateSubKey(@"shell\open\command"))
+                    {
+                        if (cmd != null) cmd.SetValue("", openCmd, RegistryValueKind.String);
+                    }
+                }
+            }
+
+            foreach (string ext in new[] { ".ofx", ".qfx" })
+            {
+                using (RegistryKey ow = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + ext + @"\OpenWithProgids"))
+                {
+                    if (ow != null)
+                    {
+                        ow.SetValue("EditorPDFAASantos.OFX", "", RegistryValueKind.String);
+                    }
+                }
+                using (RegistryKey verb = Registry.CurrentUser.CreateSubKey(@"Software\Classes\SystemFileAssociations\" + ext + @"\shell\EditorPDFAASantos"))
+                {
+                    if (verb != null)
+                    {
+                        verb.SetValue("", "Abrir com " + AppName, RegistryValueKind.String);
+                        verb.SetValue("Icon", iconSpec, RegistryValueKind.String);
+                        using (RegistryKey cmd = verb.CreateSubKey("command"))
+                        {
+                            if (cmd != null) cmd.SetValue("", openCmd, RegistryValueKind.String);
+                        }
                     }
                 }
             }
@@ -584,7 +652,7 @@ namespace EditorPdfAASantosInstaller
 
             _chkAssocPdf = new CheckBox
             {
-                Text = "Adicionar \"Abrir no " + InstallerCore.AppName + "\" aos arquivos .pdf",
+                Text = "Registrar \"Abrir com " + InstallerCore.AppName + "\" para arquivos .pdf e .ofx",
                 Checked = true,
                 AutoSize = true,
                 Location = new Point(30, 162),

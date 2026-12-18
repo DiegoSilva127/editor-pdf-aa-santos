@@ -277,17 +277,17 @@ def _try_extract_embedded_font_archive(
     if font_xref <= 0:
         return None
     is_subset = _is_subset_font_name(raw_font_name)
-    # Quando a fonte do PDF já existe completa no Windows (ex.: ABCDEF+Tahoma, ABCDEF+Arial, ABCDEF+ArialNarrow),
-    # usar a TrueType completa do Windows garante 100% dos acentos/dígitos sem risco de faltar glifo no subset.
-    if is_subset and _has_exact_windows_font_match(raw_font_name):
+    # Quando a fonte do PDF já existe completa no Windows (ex.: Tahoma, Arial, Times New Roman, Arial Narrow),
+    # usar a família TrueType completa do Windows garante todas as variantes (Normal/Negrito/Itálico) e 100% dos glifos.
+    if _has_exact_windows_font_match(raw_font_name):
         return None
     try:
         base_name, ext, _, buf = doc.extract_font(font_xref)
         if not buf or ext.lower() not in ("ttf", "otf"):
             return None
-        base_is_subset = is_subset or _is_subset_font_name(base_name or "")
-        if base_is_subset and _has_exact_windows_font_match(base_name or raw_font_name):
+        if _has_exact_windows_font_match(base_name or raw_font_name):
             return None
+        base_is_subset = is_subset or _is_subset_font_name(base_name or "")
         min_buf = 2_500 if base_is_subset else 10_000
         if len(buf) < min_buf:
             return None
@@ -643,6 +643,11 @@ def _analyze_span_style(span: dict, font_xref_map: dict[str, int]) -> dict:
     )
     if xref == 0 and norm:
         for k, v in font_xref_map.items():
+            k_low = k.lower()
+            k_bold = any(w in k_low for w in ("bold", "heavy", "black", "demi", "semibold"))
+            k_ital = any(w in k_low for w in ("italic", "oblique", "slant"))
+            if k_bold != bold or k_ital != italic:
+                continue
             if len(k) >= 4 and (norm.startswith(k) or k.startswith(norm)):
                 xref = v
                 break
@@ -1515,35 +1520,45 @@ def edit_text_block(
 
     if new_text.strip():
         base = fitz.Rect(new_rect if new_rect else old_rect)
+        moved = new_rect is not None and (
+            abs(base.x0 - old_r.x0) > 0.5
+            or abs(base.y0 - old_r.y0) > 0.5
+            or abs(base.x1 - old_r.x1) > 0.5
+            or abs(base.y1 - old_r.y1) > 0.5
+        )
+        # Se o bloco foi movido livremente para outro ponto da página, não trava nas bordas da célula antiga!
+        place_cell = None if moved else eff_cell
         is_single_line = ("\n" not in new_text.strip()) and (base.height <= font_size * 1.85)
         eff_lh = 1.05 if is_single_line else line_height
 
         if align == "right":
             tx1 = min(page.rect.width - 1.5, base.x1 + 1.0)
-            if eff_cell is not None and eff_cell[0] < base.x0:
-                tx0 = max(2.0, min(base.x0, eff_cell[0] + 2.5))
+            if place_cell is not None and place_cell[0] < base.x0:
+                tx0 = max(2.0, min(base.x0, place_cell[0] + 2.5))
+            elif moved:
+                tx0 = max(2.0, min(base.x0 - 1.5, tx1 - max(base.width + 6.0, 140.0 if is_single_line else base.width + 6.0)))
             else:
                 tx0 = max(4.0, min(base.x0, tx1 - max(140.0, base.width * 2.5)))
         elif align == "center":
-            if eff_cell is not None and (eff_cell[2] - eff_cell[0]) >= base.width + 4.0:
-                tx0 = max(2.0, eff_cell[0] + 2.5)
-                tx1 = min(page.rect.width - 2.0, eff_cell[2] - 2.5)
+            if place_cell is not None and (place_cell[2] - place_cell[0]) >= base.width + 4.0:
+                tx0 = max(2.0, place_cell[0] + 2.5)
+                tx1 = min(page.rect.width - 2.0, place_cell[2] - 2.5)
             else:
-                half = max(base.width / 2.0 + 12.0, 40.0)
+                half = max(base.width / 2.0 + 4.0, 40.0) if moved else max(base.width / 2.0 + 12.0, 40.0)
                 mid = (base.x0 + base.x1) / 2.0
-                tx0 = max(4.0, mid - half)
-                tx1 = min(page.rect.width - 4.0, mid + half)
+                tx0 = max(2.0, mid - half)
+                tx1 = min(page.rect.width - 2.0, mid + half)
         else:
             tx0 = max(0.0, base.x0 - (1.0 if is_single_line else 0.0))
-            if eff_cell is not None and eff_cell[2] > base.x1:
-                tx1 = min(page.rect.width - 2.0, max(base.x1 + 2.0, eff_cell[2] - 2.5))
+            if place_cell is not None and place_cell[2] > base.x1:
+                tx1 = min(page.rect.width - 2.0, max(base.x1 + 2.0, place_cell[2] - 2.5))
             else:
-                tx1 = min(page.rect.width - 4.0, max(base.x1 + 3.0, base.x0 + 60.0))
+                tx1 = min(page.rect.width - 2.0, max(base.x1 + 3.0, base.x0 + 60.0))
 
         ty0 = max(0.0, base.y0 + (0.35 if is_single_line else -0.5))
         ty1 = max(base.y1 + (2.5 if is_single_line else 4.0), ty0 + font_size * (1.45 if is_single_line else 1.6))
-        if eff_cell is not None and is_single_line:
-            ty1 = min(max(ty1, eff_cell[3] - 0.3), ty0 + max(font_size * 1.65, eff_cell[3] - ty0 + 2.0))
+        if place_cell is not None and is_single_line:
+            ty1 = min(max(ty1, place_cell[3] - 0.3), ty0 + max(font_size * 1.65, place_cell[3] - ty0 + 2.0))
 
         target = fitz.Rect(tx0, ty0, max(tx0 + 16.0, tx1), ty1)
         _insert_rich_text(
@@ -1568,6 +1583,170 @@ def edit_text_block(
         )
 
 
+def move_text_block(
+    session: PDFDocumentSession,
+    page_index: int,
+    block: EditableTextBlock,
+    new_rect: tuple[float, float, float, float],
+) -> None:
+    """Move um bloco de texto livremente para outra posição na página preservando fonte, cor, alinhamento e bordas originais."""
+    readable_text, was_recovered = recover_block_text_if_garbled(session, page_index, block, dpi=300)
+    edit_text_block(
+        session,
+        page_index,
+        old_rect=block.rect,
+        new_text=readable_text,
+        new_rect=new_rect,
+        font_family=block.font_name,
+        font_size=block.font_size,
+        color_rgb=block.color_rgb,
+        align=block.align,
+        bold=block.bold,
+        italic=block.italic,
+        serif=block.serif,
+        monospace=block.monospace,
+        line_height=block.line_height,
+        first_line_indent=block.first_line_indent,
+        source_font_xref=block.font_xref,
+        raw_font_name=block.raw_font_name,
+        use_embedded_font=not was_recovered,
+        cell_rect=block.cell_rect,
+    )
+
+
+def delete_text_block(
+    session: PDFDocumentSession,
+    page_index: int,
+    block: EditableTextBlock,
+) -> None:
+    """Remove um bloco de texto preservando bordas e fundos da página (desfazível via Ctrl+Z)."""
+    edit_text_block(
+        session,
+        page_index,
+        old_rect=block.rect,
+        new_text="",
+        cell_rect=block.cell_rect,
+    )
+
+
+def duplicate_text_block(
+    session: PDFDocumentSession,
+    page_index: int,
+    block: EditableTextBlock,
+    dx: float = 0.0,
+    dy: float = 14.0,
+    text_override: str | None = None,
+) -> tuple[float, float, float, float]:
+    """Duplica um bloco de texto mantendo fonte, tamanho, cor e estilo originais, deslocado por (dx, dy)."""
+    page = session.doc[page_index]
+    if text_override is not None:
+        readable_text, was_recovered = (text_override, False)
+    else:
+        readable_text, was_recovered = recover_block_text_if_garbled(session, page_index, block, dpi=300)
+
+    ox0, oy0, ox1, oy1 = block.rect
+    bw = max(20.0, ox1 - ox0)
+    bh = max(block.font_size * 1.4, oy1 - oy0)
+    nx0 = max(2.0, min(page.rect.width - bw - 2.0, ox0 + dx))
+    ny0 = oy0 + dy
+    if ny0 + bh > page.rect.height - 4.0:
+        ny0 = max(2.0, oy0 - max(14.0, bh + 4.0))
+    new_rect = (round(nx0, 2), round(ny0, 2), round(nx0 + bw, 2), round(ny0 + bh, 2))
+
+    session.push_undo_state()
+    is_single_line = ("\n" not in readable_text.strip()) and (bh <= block.font_size * 1.85)
+    target = fitz.Rect(
+        max(0.0, new_rect[0] - (1.0 if is_single_line else 0.0)),
+        max(0.0, new_rect[1] + (0.35 if is_single_line else -0.5)),
+        min(page.rect.width - 2.0, max(new_rect[2] + 3.0, new_rect[0] + 60.0)),
+        min(page.rect.height - 2.0, max(new_rect[3] + 3.0, new_rect[1] + block.font_size * 1.6)),
+    )
+    _insert_rich_text(
+        page,
+        target,
+        readable_text,
+        font_family=block.font_name,
+        font_size=block.font_size,
+        color_rgb=block.color_rgb,
+        align=block.align,
+        bold=block.bold,
+        italic=block.italic,
+        line_height=1.05 if is_single_line else block.line_height,
+        first_line_indent=block.first_line_indent,
+        serif=block.serif,
+        monospace=block.monospace,
+        embedded_font_xref=block.font_xref,
+        raw_font_name=block.raw_font_name,
+        allow_embedded_font=not was_recovered,
+    )
+    return new_rect
+
+
+def detect_empty_click_defaults(
+    session: PDFDocumentSession,
+    page_index: int,
+    pt: tuple[float, float],
+    cached_blocks: list[EditableTextBlock] | None = None,
+) -> dict:
+    """Detecta a fonte/tamanho/cor mais fiel da página e o retângulo ideal ao clicar num quadro/espaço vazio."""
+    page = session.doc[page_index]
+    px, py = pt
+    blocks = cached_blocks if cached_blocks is not None else get_text_blocks(session, page_index, mode="paragraph")
+
+    # Escolhe o bloco mais próximo do clique para herdar fonte/tamanho/cor exatos daquela região do PDF
+    ref: EditableTextBlock | None = None
+    if blocks:
+        def _dist2(b: EditableTextBlock) -> float:
+            x0, y0, x1, y1 = b.rect
+            dx = max(x0 - px, 0.0, px - x1)
+            dy = max(y0 - py, 0.0, py - y1)
+            return dx * dx + dy * dy
+
+        ref = min(blocks, key=_dist2)
+
+    font_family = ref.font_name if ref else "Arial"
+    font_size = ref.font_size if ref else 10.0
+    color_rgb = ref.color_rgb if ref else (0.0, 0.0, 0.0)
+    # Evita herdar texto branco se o usuário clicou fora de faixa colorida
+    if (0.299 * color_rgb[0] + 0.587 * color_rgb[1] + 0.114 * color_rgb[2]) > 0.85:
+        bg = sample_background_color(page, fitz.Rect(max(0, px - 6), max(0, py - 6), min(page.rect.width, px + 6), min(page.rect.height, py + 6)))
+        if (0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]) > 0.7:
+            color_rgb = (0.0, 0.0, 0.0)
+
+    h_lines, v_lines = _extract_page_dividers(page)
+    probe = (max(0.0, px - 2.5), max(0.0, py - 2.5), min(page.rect.width, px + 2.5), min(page.rect.height, py + 2.5))
+    cell = _find_enclosing_cell(probe, h_lines, v_lines, page.rect)
+
+    if cell is not None:
+        cx0, cy0, cx1, cy1 = cell
+        tx0 = max(cx0 + 3.0, min(px, cx1 - 24.0))
+        ty0 = max(cy0 + 1.5, min(py - font_size * 0.55, cy1 - font_size * 1.15))
+        tx1 = max(tx0 + 24.0, cx1 - 3.0)
+        ty1 = max(ty0 + font_size * 1.35, cy1 - 1.5)
+        target_rect = (round(tx0, 2), round(ty0, 2), round(tx1, 2), round(ty1, 2))
+    else:
+        tx0 = max(4.0, min(px, page.rect.width - 80.0))
+        ty0 = max(4.0, min(py - font_size * 0.55, page.rect.height - font_size * 1.6))
+        tx1 = min(page.rect.width - 6.0, tx0 + 220.0)
+        ty1 = min(page.rect.height - 6.0, ty0 + max(18.0, font_size * 1.6))
+        target_rect = (round(tx0, 2), round(ty0, 2), round(tx1, 2), round(ty1, 2))
+
+    return {
+        "target_rect": target_rect,
+        "cell_rect": cell,
+        "font_family": font_family,
+        "font_size": font_size,
+        "color_rgb": color_rgb,
+        "bold": False,
+        "italic": False,
+        "serif": ref.serif if ref else False,
+        "monospace": ref.monospace if ref else False,
+        "line_height": ref.line_height if ref else 1.2,
+        "raw_font_name": ref.raw_font_name if ref else "",
+        "font_xref": ref.font_xref if ref else 0,
+    }
+
+
 def add_text_box(
     session: PDFDocumentSession,
     page_index: int,
@@ -1581,6 +1760,12 @@ def add_text_box(
     italic: bool = False,
     underline: bool = False,
     strikeout: bool = False,
+    line_height: float = 1.22,
+    serif: bool = False,
+    monospace: bool = False,
+    source_font_xref: int = 0,
+    raw_font_name: str = "",
+    use_embedded_font: bool = False,
 ) -> None:
     session.push_undo_state()
     page = session.doc[page_index]
@@ -1596,6 +1781,12 @@ def add_text_box(
         italic=italic,
         underline=underline,
         strikeout=strikeout,
+        line_height=line_height,
+        serif=serif,
+        monospace=monospace,
+        embedded_font_xref=source_font_xref,
+        raw_font_name=raw_font_name,
+        allow_embedded_font=use_embedded_font,
     )
 
 
@@ -1682,6 +1873,9 @@ def list_page_images(session: PDFDocumentSession, page_index: int) -> list[PageI
             h = int(extracted.get("height", img[3]))
         except Exception:
             w, h = int(img[2]), int(img[3])
+        # Ignora placeholders transparentes 1x1 deixados internamente pelo PyMuPDF após delete_image()
+        if w <= 1 and h <= 1:
+            continue
         infos.append(PageImageInfo(xref=xref, width=w, height=h, rects=rects, ext=ext))
     return infos
 
@@ -1747,6 +1941,55 @@ def transform_image(
     session.push_undo_state()
     page = session.doc[page_index]
     page.replace_image(xref, stream=buf.getvalue())
+
+
+def _extract_image_png_bytes_with_alpha(doc: fitz.Document, xref: int) -> bytes:
+    """Extrai os bytes da imagem preservando canal alfa (SMask) — essencial para assinaturas transparentes."""
+    info = doc.extract_image(xref)
+    smask = int(info.get("smask") or 0)
+    if smask > 0:
+        pix_rgb = fitz.Pixmap(doc, xref)
+        if pix_rgb.n - pix_rgb.alpha > 3:
+            pix_rgb = fitz.Pixmap(fitz.csRGB, pix_rgb)
+        pix_mask = fitz.Pixmap(doc, smask)
+        pix_rgba = fitz.Pixmap(pix_rgb, pix_mask)
+        return pix_rgba.tobytes("png")
+    return bytes(info["image"])
+
+
+def move_or_resize_image(
+    session: PDFDocumentSession,
+    page_index: int,
+    xref: int,
+    old_rect: tuple[float, float, float, float],
+    new_rect: tuple[float, float, float, float],
+) -> int:
+    """Move ou redimensiona uma imagem/assinatura diretamente na página preservando transparência, texto e bordas."""
+    page = session.doc[page_index]
+    img_bytes = _extract_image_png_bytes_with_alpha(session.doc, xref)
+    occurrences = page.get_image_rects(xref)
+
+    session.push_undo_state()
+    page = session.doc[page_index]
+    if len(occurrences) <= 1:
+        page.delete_image(xref)
+    else:
+        page.add_redact_annot(fitz.Rect(old_rect), fill=False)
+        page.apply_redactions(
+            images=fitz.PDF_REDACT_IMAGE_REMOVE,
+            text=fitz.PDF_REDACT_TEXT_NONE,
+            graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+        )
+
+    new_xref = int(
+        page.insert_image(
+            fitz.Rect(new_rect),
+            stream=img_bytes,
+            keep_proportion=False,
+            overlay=True,
+        )
+    )
+    return new_xref
 
 
 def delete_image(session: PDFDocumentSession, page_index: int, xref: int) -> None:

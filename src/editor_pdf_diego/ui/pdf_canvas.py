@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
@@ -21,11 +22,13 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QColorDialog,
     QFrame,
+    QGraphicsLineItem,
     QGraphicsPathItem,
     QGraphicsPixmapItem,
     QGraphicsProxyWidget,
     QGraphicsRectItem,
     QGraphicsScene,
+    QGraphicsSimpleTextItem,
     QGraphicsView,
     QHBoxLayout,
     QLabel,
@@ -54,6 +57,9 @@ class _InlinePdfTextEditor(QWidget):
 
     committed = Signal(dict)
     cancelled = Signal()
+    moved_by_view_delta = Signal(float, float)
+    duplicate_requested = Signal(dict)
+    delete_requested = Signal()
 
     ALIGNS = [("left", "Esq"), ("center", "Cen"), ("right", "Dir"), ("justify", "Just")]
 
@@ -77,6 +83,7 @@ class _InlinePdfTextEditor(QWidget):
         source_font_xref: int = 0,
         recovered_via_ocr: bool = False,
         cell_rect: tuple[float, float, float, float] | None = None,
+        is_existing: bool = True,
         min_box_w: int = 180,
         min_box_h: int = 34,
         parent: QWidget | None = None,
@@ -95,6 +102,7 @@ class _InlinePdfTextEditor(QWidget):
         self._first_line_indent = first_line_indent
         self._recovered_via_ocr = recovered_via_ocr
         self._cell_rect = cell_rect
+        self._is_existing = is_existing
         self._user_changed_font = False
         self._font_size_pt = max(4.0, min(144.0, float(font_size_pt)))
         self._scale = max(0.3, float(scale))
@@ -108,8 +116,10 @@ class _InlinePdfTextEditor(QWidget):
         self._underline = underline
         self._strikeout = strikeout
         self._align_idx = next((i for i, (k, _) in enumerate(self.ALIGNS) if k == align), 0)
-        self._min_box_w = max(320, min_box_w)
+        self._min_box_w = max(395, min_box_w)
         self._min_box_h = max(32, min_box_h)
+        self._grip_dragging = False
+        self._grip_last_global: QPointF | None = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -128,6 +138,17 @@ class _InlinePdfTextEditor(QWidget):
         tb = QHBoxLayout(self.toolbar)
         tb.setContentsMargins(4, 2, 4, 2)
         tb.setSpacing(2)
+
+        self.btn_move = QPushButton("✥")
+        self.btn_move.setFixedWidth(24)
+        self.btn_move.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.btn_move.setToolTip("Arraste para mover este bloco livremente na página")
+        self.btn_move.setStyleSheet(
+            "QPushButton { background-color: #334155; color: #FDBA74; border: 1px solid #475569; "
+            "border-radius: 4px; padding: 1px 4px; font-size: 9.5pt; font-weight: 700; }"
+            "QPushButton:hover { background-color: #475569; color: #FFFFFF; }"
+        )
+        tb.addWidget(self.btn_move)
 
         font_btn_label = f"Original ({self._font_family})" if (source_font_xref > 0 and not recovered_via_ocr) else self._font_family
         self.btn_font = QPushButton(font_btn_label)
@@ -194,6 +215,19 @@ class _InlinePdfTextEditor(QWidget):
             )
             tb.addWidget(ocr_tag)
 
+        self.btn_dup = QPushButton("⧉")
+        self.btn_dup.setFixedWidth(24)
+        self.btn_dup.setToolTip("Duplicar este campo mantendo fonte e estilo (Ctrl+D)")
+        self.btn_dup.clicked.connect(lambda: self.duplicate_requested.emit(self.get_payload()))
+        tb.addWidget(self.btn_dup)
+
+        if self._is_existing:
+            self.btn_del = QPushButton("🗑")
+            self.btn_del.setFixedWidth(24)
+            self.btn_del.setToolTip("Excluir este campo do PDF (Ctrl+Delete)")
+            self.btn_del.clicked.connect(self.delete_requested.emit)
+            tb.addWidget(self.btn_del)
+
         tb.addStretch()
 
         btn_ok = QPushButton("✔ Aplicar")
@@ -221,6 +255,7 @@ class _InlinePdfTextEditor(QWidget):
         self.editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.editor.installEventFilter(self)
+        self.btn_move.installEventFilter(self)
         self.editor.textChanged.connect(self._auto_resize_height)
         lay.addWidget(self.editor)
 
@@ -299,14 +334,18 @@ class _InlinePdfTextEditor(QWidget):
         self.editor.setFont(f)
         self._sync_editor_alignment()
 
-        # Sempre mantém fundo claro estilo papel PDF sobre a página, mesmo no tema escuro!
+        # Mantém contraste legível tanto para texto escuro quanto para texto branco/claro sobre faixas coloridas (ex.: DARF)
+        lum = 0.299 * self._color.red() + 0.587 * self._color.green() + 0.114 * self._color.blue()
+        editor_bg = "rgba(30, 41, 59, 245)" if lum > 205 else "rgba(255, 255, 255, 248)"
+        sel_bg = "#3B82F6" if lum > 205 else "#BFDBFE"
         self.editor.setStyleSheet(
-            f"QPlainTextEdit {{ background-color: rgba(255, 255, 255, 248); "
+            f"QPlainTextEdit {{ background-color: {editor_bg}; "
             f"color: {self._color.name()}; border: 2px solid #2563EB; "
-            f"border-radius: 3px; padding: 2px 4px; selection-background-color: #BFDBFE; }}"
+            f"border-radius: 3px; padding: 2px 4px; selection-background-color: {sel_bg}; }}"
         )
+        btn_fg = "#0F172A" if lum > 190 else "#FFFFFF"
         self.btn_color.setStyleSheet(
-            f"QPushButton {{ background:{self._color.name()}; color:#FFFFFF; border:1px solid #94A3B8; "
+            f"QPushButton {{ background:{self._color.name()}; color:{btn_fg}; border:1px solid #94A3B8; "
             f"border-radius:4px; padding:2px 6px; font-weight:700; }}"
         )
 
@@ -319,7 +358,29 @@ class _InlinePdfTextEditor(QWidget):
         self.resize(self._min_box_w, target_h + 36)
 
     def eventFilter(self, watched, event) -> bool:
-        if watched is self.editor and event.type() == QEvent.Type.KeyPress:
+        btn_move = getattr(self, "btn_move", None)
+        if btn_move is not None and watched is btn_move:
+            et = event.type()
+            if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                self._grip_dragging = True
+                self._grip_last_global = event.globalPosition()
+                btn_move.setCursor(Qt.CursorShape.ClosedHandCursor)
+                return True
+            if et == QEvent.Type.MouseMove and self._grip_dragging and self._grip_last_global is not None:
+                cur = event.globalPosition()
+                dx = cur.x() - self._grip_last_global.x()
+                dy = cur.y() - self._grip_last_global.y()
+                self._grip_last_global = cur
+                if abs(dx) > 0.01 or abs(dy) > 0.01:
+                    self.moved_by_view_delta.emit(dx, dy)
+                return True
+            if et == QEvent.Type.MouseButtonRelease and self._grip_dragging:
+                self._grip_dragging = False
+                self._grip_last_global = None
+                btn_move.setCursor(Qt.CursorShape.SizeAllCursor)
+                return True
+        editor = getattr(self, "editor", None)
+        if editor is not None and watched is editor and event.type() == QEvent.Type.KeyPress:
             key = event.key()
             mods = event.modifiers()
             if key == Qt.Key.Key_Escape:
@@ -328,6 +389,20 @@ class _InlinePdfTextEditor(QWidget):
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (mods & Qt.KeyboardModifier.ControlModifier):
                 self.commit()
                 return True
+            if key == Qt.Key.Key_D and (mods & Qt.KeyboardModifier.ControlModifier):
+                self.duplicate_requested.emit(self.get_payload())
+                return True
+            if self._is_existing and key == Qt.Key.Key_Delete and (mods & Qt.KeyboardModifier.ControlModifier):
+                self.delete_requested.emit()
+                return True
+            # Alt+Setas: ajuste fino de posição em 1pt (Alt+Shift+Setas: 5pt)
+            if mods & Qt.KeyboardModifier.AltModifier:
+                step_pt = 5.0 if (mods & Qt.KeyboardModifier.ShiftModifier) else 1.0
+                dx_pt = -step_pt if key == Qt.Key.Key_Left else (step_pt if key == Qt.Key.Key_Right else 0.0)
+                dy_pt = -step_pt if key == Qt.Key.Key_Up else (step_pt if key == Qt.Key.Key_Down else 0.0)
+                if dx_pt != 0.0 or dy_pt != 0.0:
+                    self.moved_by_view_delta.emit(dx_pt * self._scale, dy_pt * self._scale)
+                    return True
         return super().eventFilter(watched, event)
 
     def get_payload(self) -> dict[str, Any]:
@@ -373,6 +448,11 @@ class PDFCanvasView(QGraphicsView):
     point_clicked = Signal(int, tuple)  # (page_index, (x, y))
     ink_finished = Signal(int, list)  # (page_index, [(x, y), ...])
     text_block_clicked = Signal(int, object)  # (page_index, EditableTextBlock)
+    text_block_moved = Signal(int, object, tuple)  # (page_index, EditableTextBlock, new_rect_pdf)
+    text_block_deleted = Signal(int, tuple, object)  # (page_index, old_rect, cell_rect_or_None)
+    text_block_duplicated = Signal(int, tuple, dict)  # (page_index, target_rect, payload)
+    image_moved_or_resized = Signal(int, int, tuple, tuple)  # (page_index, xref, old_rect, new_rect)
+    image_deleted = Signal(int, int)  # (page_index, xref)
     inline_text_committed = Signal(int, object, tuple, dict)  # (page_index, old_rect_or_None, target_rect, payload)
     form_field_clicked = Signal(int, object)  # (page_index, FormFieldInfo)
     text_selected = Signal(int, tuple, str)  # (page_index, pdf_rect, extracted_text)
@@ -424,6 +504,8 @@ class PDFCanvasView(QGraphicsView):
         self.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self.setBackgroundBrush(QBrush(QColor("#CBD5E1")))
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
 
         self.session: PDFDocumentSession | None = None
         self.zoom: float = 1.0
@@ -437,12 +519,30 @@ class PDFCanvasView(QGraphicsView):
 
         self._page_layouts: list[PageLayoutItem] = []
         self._text_block_cache: dict[int, list[edit_engine.EditableTextBlock]] = {}
+        self._image_rects_cache: dict[int, list[tuple[int, tuple[float, float, float, float]]]] = {}
         self._form_field_cache: dict[int, list[form_engine.FormFieldInfo]] = {}
 
         # Editor de texto direto inline na página
         self._inline_proxy: QGraphicsProxyWidget | None = None
         self._inline_widget: _InlinePdfTextEditor | None = None
         self._inline_context: tuple[int, tuple[float, float, float, float] | None, tuple[float, float, float, float]] | None = None
+        self._inline_target_preview: QGraphicsRectItem | None = None
+
+        # Estado de arraste livre de blocos de texto (quadrados azuis) + guias magnéticas
+        self._pending_block_press: tuple[PageLayoutItem, edit_engine.EditableTextBlock, QPointF, QPointF] | None = None
+        self._moving_block_active: bool = False
+        self._move_origin_rect: QGraphicsRectItem | None = None
+        self._move_ghost_rect: QGraphicsRectItem | None = None
+        self._move_ghost_label: QGraphicsSimpleTextItem | None = None
+        self._move_current_pdf_rect: tuple[float, float, float, float] | None = None
+        self._snap_guide_items: list[QGraphicsLineItem] = []
+
+        # Seleção, movimentação e redimensionamento direto de imagens/assinaturas no canvas
+        self._selected_image: tuple[int, int, tuple[float, float, float, float]] | None = None  # (page, xref, rect)
+        self._image_sel_items: list[QGraphicsRectItem] = []
+        self._image_drag_state: tuple[PageLayoutItem, int, tuple[float, float, float, float], str, QPointF] | None = None
+        self._image_ghost_rect: QGraphicsRectItem | None = None
+        self._image_current_pdf_rect: tuple[float, float, float, float] | None = None
 
         # Estado de arraste interativo
         self._dragging: bool = False
@@ -509,11 +609,15 @@ class PDFCanvasView(QGraphicsView):
             source_font_xref=source_font_xref,
             recovered_via_ocr=recovered_via_ocr,
             cell_rect=cell_rect,
+            is_existing=old_rect is not None,
             min_box_w=min_w,
             min_box_h=min_h,
         )
         widget.committed.connect(self._on_inline_committed)
         widget.cancelled.connect(self.cancel_inline_text_edit)
+        widget.moved_by_view_delta.connect(self._on_inline_editor_dragged)
+        widget.duplicate_requested.connect(self._on_inline_duplicate_requested)
+        widget.delete_requested.connect(self._on_inline_delete_requested)
 
         proxy = self._scene.addWidget(widget)
         proxy.setZValue(500)
@@ -542,15 +646,283 @@ class PDFCanvasView(QGraphicsView):
             self._inline_widget.commit()
 
     def cancel_inline_text_edit(self) -> None:
+        if self._inline_target_preview is not None:
+            try:
+                self._scene.removeItem(self._inline_target_preview)
+            except Exception:
+                pass
+            self._inline_target_preview = None
+        if self._inline_widget is not None:
+            try:
+                self._inline_widget.btn_move.removeEventFilter(self._inline_widget)
+                self._inline_widget.editor.removeEventFilter(self._inline_widget)
+            except Exception:
+                pass
         if self._inline_proxy is not None:
             try:
                 self._scene.removeItem(self._inline_proxy)
             except Exception:
                 pass
             self._inline_proxy.deleteLater()
+        self._clear_snap_guides()
         self._inline_proxy = None
         self._inline_widget = None
         self._inline_context = None
+
+    def _on_inline_duplicate_requested(self, payload: dict[str, Any]) -> None:
+        ctx = self._inline_context
+        self.cancel_inline_text_edit()
+        if ctx is not None:
+            page_index, _, target_rect = ctx
+            self.text_block_duplicated.emit(page_index, target_rect, payload)
+
+    def _on_inline_delete_requested(self) -> None:
+        ctx = self._inline_context
+        cell_rect = self._inline_widget._cell_rect if self._inline_widget is not None else None
+        self.cancel_inline_text_edit()
+        if ctx is not None and ctx[1] is not None:
+            self.text_block_deleted.emit(ctx[0], ctx[1], cell_rect)
+
+    def _clear_snap_guides(self) -> None:
+        for item in self._snap_guide_items:
+            try:
+                self._scene.removeItem(item)
+            except Exception:
+                pass
+        self._snap_guide_items.clear()
+
+    def _snap_rect_to_peers(
+        self,
+        page_info: PageLayoutItem,
+        cand_rect: tuple[float, float, float, float],
+        exclude_rect: tuple[float, float, float, float] | None = None,
+        tolerance_pt: float = 3.5,
+    ) -> tuple[tuple[float, float, float, float], list[tuple[tuple[float, float], tuple[float, float]]]]:
+        """Aplica imã magnético (snap) em X e Y contra outros campos/imagens da página e retorna linhas-guia."""
+        x0, y0, x1, y1 = cand_rect
+        w = x1 - x0
+        h = y1 - y0
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+
+        peer_rects: list[tuple[float, float, float, float]] = []
+        for blk in self._text_block_cache.get(page_info.page_index, []):
+            if exclude_rect is not None and all(abs(a - b) < 0.5 for a, b in zip(blk.rect, exclude_rect)):
+                continue
+            peer_rects.append(blk.rect)
+        for _, irec in self._image_rects_cache.get(page_info.page_index, []):
+            if exclude_rect is not None and all(abs(a - b) < 0.5 for a, b in zip(irec, exclude_rect)):
+                continue
+            peer_rects.append(irec)
+
+        best_dx: float | None = None
+        best_x_dist = tolerance_pt + 0.01
+        best_x_line: tuple[tuple[float, float], tuple[float, float]] | None = None
+
+        best_dy: float | None = None
+        best_y_dist = tolerance_pt + 0.01
+        best_y_line: tuple[tuple[float, float], tuple[float, float]] | None = None
+
+        for px0, py0, px1, py1 in peer_rects:
+            pcx = (px0 + px1) / 2.0
+            pcy = (py0 + py1) / 2.0
+            # Snaps verticais (alinhamento em X: esquerda, direita, centro)
+            for cur_x, target_x in ((x0, px0), (x1, px1), (cx, pcx)):
+                d = abs(target_x - cur_x)
+                if d < best_x_dist:
+                    best_x_dist = d
+                    best_dx = target_x - cur_x
+                    ly0 = max(0.0, min(y0, py0) - 10.0)
+                    ly1 = min(page_info.pdf_height, max(y1, py1) + 10.0)
+                    best_x_line = ((target_x, ly0), (target_x, ly1))
+            # Snaps horizontais (alinhamento em Y: topo, base, centro)
+            for cur_y, target_y in ((y0, py0), (y1, py1), (cy, pcy)):
+                d = abs(target_y - cur_y)
+                if d < best_y_dist:
+                    best_y_dist = d
+                    best_dy = target_y - cur_y
+                    lx0 = max(0.0, min(x0, px0) - 10.0)
+                    lx1 = min(page_info.pdf_width, max(x1, px1) + 10.0)
+                    best_y_line = ((lx0, target_y), (lx1, target_y))
+
+        guides: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        if best_dx is not None:
+            x0 = max(2.0, min(page_info.pdf_width - w - 2.0, x0 + best_dx))
+            if best_x_line is not None:
+                guides.append(best_x_line)
+        if best_dy is not None:
+            y0 = max(2.0, min(page_info.pdf_height - h - 2.0, y0 + best_dy))
+            if best_y_line is not None:
+                guides.append(best_y_line)
+        return ((round(x0, 2), round(y0, 2), round(x0 + w, 2), round(y0 + h, 2)), guides)
+
+    def _show_snap_guides(
+        self,
+        page_info: PageLayoutItem,
+        guides: list[tuple[tuple[float, float], tuple[float, float]]],
+    ) -> None:
+        self._clear_snap_guides()
+        if not guides:
+            return
+        pen = QPen(QColor("#EA580C"), 1.2, Qt.PenStyle.DashLine)
+        for (ax, ay), (bx, by) in guides:
+            p0 = QPointF(page_info.scene_rect.left() + ax * page_info.scale, page_info.scene_rect.top() + ay * page_info.scale)
+            p1 = QPointF(page_info.scene_rect.left() + bx * page_info.scale, page_info.scene_rect.top() + by * page_info.scale)
+            ln = QGraphicsLineItem(p0.x(), p0.y(), p1.x(), p1.y())
+            ln.setPen(pen)
+            ln.setZValue(484)
+            self._scene.addItem(ln)
+            self._snap_guide_items.append(ln)
+
+    def _on_inline_editor_dragged(self, dx_view: float, dy_view: float) -> None:
+        """Reposiciona livremente o editor inline e atualiza o retângulo destino em coordenadas PDF."""
+        if self._inline_proxy is None or self._inline_context is None:
+            return
+        page_index, old_rect, target_rect = self._inline_context
+        page_info = next((p for p in self._page_layouts if p.page_index == page_index), None)
+        if page_info is None:
+            return
+        sc = max(0.001, page_info.scale)
+        tx0, ty0, tx1, ty1 = target_rect
+        w = tx1 - tx0
+        h = ty1 - ty0
+        nx0 = max(2.0, min(page_info.pdf_width - w - 2.0, tx0 + dx_view / sc))
+        ny0 = max(2.0, min(page_info.pdf_height - h - 2.0, ty0 + dy_view / sc))
+        cand_target = (nx0, ny0, nx0 + w, ny0 + h)
+        # Snap suave apenas ao arrastar com mouse (deltas > 1.2pt) para não interferir no nudge de 1pt via Alt+Setas
+        if abs(dx_view / sc) > 1.2 or abs(dy_view / sc) > 1.2:
+            snapped, guides = self._snap_rect_to_peers(page_info, cand_target, exclude_rect=old_rect, tolerance_pt=2.5)
+            new_target = snapped
+            self._show_snap_guides(page_info, guides)
+        else:
+            new_target = cand_target
+            self._clear_snap_guides()
+        actual_dx_pdf = new_target[0] - tx0
+        actual_dy_pdf = new_target[1] - ty0
+        self._inline_context = (page_index, old_rect, new_target)
+        cur_pos = self._inline_proxy.pos()
+        self._inline_proxy.setPos(cur_pos.x() + actual_dx_pdf * sc, cur_pos.y() + actual_dy_pdf * sc)
+
+        # Mostra contorno laranja de destino exato do bloco na página
+        sr = self._pdf_rect_to_scene(page_info, new_target)
+        if self._inline_target_preview is None:
+            self._inline_target_preview = QGraphicsRectItem(sr)
+            self._inline_target_preview.setPen(QPen(QColor("#EA580C"), 1.6, Qt.PenStyle.DashLine))
+            self._inline_target_preview.setBrush(QBrush(QColor(234, 88, 12, 24)))
+            self._inline_target_preview.setZValue(490)
+            self._scene.addItem(self._inline_target_preview)
+        else:
+            self._inline_target_preview.setRect(sr)
+
+    def has_active_block_move(self) -> bool:
+        return self._pending_block_press is not None or self._moving_block_active or self._image_drag_state is not None
+
+    def cancel_block_move(self) -> None:
+        self._clear_block_move_preview()
+        self._clear_image_drag_preview()
+        self._clear_image_selection()
+        if self.active_tool == "edit_text":
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+
+    def _clear_block_move_preview(self) -> None:
+        for attr in ("_move_origin_rect", "_move_ghost_rect", "_move_ghost_label"):
+            item = getattr(self, attr, None)
+            if item is not None:
+                try:
+                    self._scene.removeItem(item)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        self._clear_snap_guides()
+        self._pending_block_press = None
+        self._moving_block_active = False
+        self._move_current_pdf_rect = None
+
+    def _clear_image_selection(self) -> None:
+        for item in self._image_sel_items:
+            try:
+                self._scene.removeItem(item)
+            except Exception:
+                pass
+        self._image_sel_items.clear()
+        self._selected_image = None
+
+    def _clear_image_drag_preview(self) -> None:
+        if self._image_ghost_rect is not None:
+            try:
+                self._scene.removeItem(self._image_ghost_rect)
+            except Exception:
+                pass
+            self._image_ghost_rect = None
+        self._clear_snap_guides()
+        self._image_drag_state = None
+        self._image_current_pdf_rect = None
+
+    def _select_image_overlay(
+        self,
+        page_info: PageLayoutItem,
+        xref: int,
+        pdf_rect: tuple[float, float, float, float],
+    ) -> None:
+        self._clear_image_selection()
+        self._selected_image = (page_info.page_index, xref, pdf_rect)
+        sr = self._pdf_rect_to_scene(page_info, pdf_rect)
+        frame = QGraphicsRectItem(sr)
+        frame.setPen(QPen(QColor("#10B981"), 2.0, Qt.PenStyle.SolidLine))
+        frame.setBrush(QBrush(QColor(16, 185, 129, 26)))
+        frame.setZValue(470)
+        self._scene.addItem(frame)
+        self._image_sel_items.append(frame)
+
+        hs = 8.0
+        for cx, cy in (
+            (sr.left(), sr.top()),
+            (sr.right(), sr.top()),
+            (sr.left(), sr.bottom()),
+            (sr.right(), sr.bottom()),
+        ):
+            h_item = QGraphicsRectItem(QRectF(cx - hs / 2, cy - hs / 2, hs, hs))
+            h_item.setPen(QPen(QColor("#065F46"), 1.2))
+            h_item.setBrush(QBrush(QColor("#FFFFFF")))
+            h_item.setZValue(475)
+            self._scene.addItem(h_item)
+            self._image_sel_items.append(h_item)
+
+    def _hit_test_image_handle(
+        self,
+        page_info: PageLayoutItem,
+        pdf_rect: tuple[float, float, float, float],
+        scene_pt: QPointF,
+    ) -> str | None:
+        sr = self._pdf_rect_to_scene(page_info, pdf_rect)
+        tol = 7.0
+        corners = (
+            ("tl", sr.left(), sr.top()),
+            ("tr", sr.right(), sr.top()),
+            ("bl", sr.left(), sr.bottom()),
+            ("br", sr.right(), sr.bottom()),
+        )
+        for name, cx, cy in corners:
+            if abs(scene_pt.x() - cx) <= tol and abs(scene_pt.y() - cy) <= tol:
+                return name
+        return None
+
+    def _hit_test_image(
+        self,
+        page_info: PageLayoutItem,
+        pdf_pt: tuple[float, float],
+    ) -> tuple[int, tuple[float, float, float, float]] | None:
+        imgs = self._image_rects_cache.get(page_info.page_index, [])
+        if not imgs:
+            return None
+        px, py = pdf_pt
+        hits = [
+            (xref, r) for xref, r in imgs
+            if r[0] - 2.0 <= px <= r[2] + 2.0 and r[1] - 2.0 <= py <= r[3] + 2.0
+        ]
+        if not hits:
+            return None
+        return min(hits, key=lambda it: (it[1][2] - it[1][0]) * (it[1][3] - it[1][1]))
 
     def _on_inline_committed(self, payload: dict[str, Any]) -> None:
         ctx = self._inline_context
@@ -574,6 +946,7 @@ class PDFCanvasView(QGraphicsView):
     def set_tool(self, tool_id: str) -> None:
         if self.has_active_inline_editor() and tool_id != self.active_tool:
             self.commit_inline_text_edit()
+        self._clear_block_move_preview()
         self.active_tool = tool_id
         if tool_id == "hand":
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
@@ -660,9 +1033,13 @@ class PDFCanvasView(QGraphicsView):
         h_scroll = self.horizontalScrollBar().value() if preserve_scroll else 0
 
         self.cancel_inline_text_edit()
+        self._clear_block_move_preview()
+        self._clear_image_drag_preview()
+        self._clear_image_selection()
         self._scene.clear()
         self._page_layouts.clear()
         self._text_block_cache.clear()
+        self._image_rects_cache.clear()
         self._form_field_cache.clear()
         self._rubber_item = None
         self._ink_item = None
@@ -777,6 +1154,25 @@ class PDFCanvasView(QGraphicsView):
                 box.setBrush(QBrush(QColor(37, 99, 235, 14)))
                 self._scene.addItem(box)
 
+            # Destaca imagens/assinaturas editáveis (ignora fundos escaneados que cobrem a página inteira)
+            img_entries: list[tuple[int, tuple[float, float, float, float]]] = []
+            page_area = max(1.0, info.pdf_width * info.pdf_height)
+            img_pen = QPen(QColor(16, 185, 129, 170), 1.0, Qt.PenStyle.DashLine)
+            for img_info in edit_engine.list_page_images(self.session, pno):
+                for r in img_info.rects:
+                    rw, rh = r[2] - r[0], r[3] - r[1]
+                    if rw < 6.0 or rh < 6.0:
+                        continue
+                    if (rw * rh) / page_area >= 0.85:
+                        continue
+                    img_entries.append((img_info.xref, r))
+                    sr = self._pdf_rect_to_scene(info, r)
+                    ibox = QGraphicsRectItem(sr)
+                    ibox.setPen(img_pen)
+                    ibox.setBrush(QBrush(QColor(16, 185, 129, 12)))
+                    self._scene.addItem(ibox)
+            self._image_rects_cache[pno] = img_entries
+
         if self.active_tool == "form_fill" or self.active_tool.startswith("form_"):
             fields = form_engine.list_form_fields(self.session, pno)
             self._form_field_cache[pno] = fields
@@ -836,6 +1232,108 @@ class PDFCanvasView(QGraphicsView):
             self.current_page = best.page_index
             self.page_changed.emit(self.current_page)
 
+    def _hit_test_text_block(
+        self,
+        page_info: PageLayoutItem,
+        pdf_pt: tuple[float, float],
+    ) -> edit_engine.EditableTextBlock | None:
+        """Retorna o bloco de texto clicado/apontado com prioridade exata -> célula -> tolerância curta."""
+        blocks = self._text_block_cache.get(page_info.page_index, [])
+        if not blocks:
+            return None
+        px, py = pdf_pt
+        exact_hits = [
+            blk for blk in blocks
+            if blk.rect[0] <= px <= blk.rect[2] and blk.rect[1] <= py <= blk.rect[3]
+        ]
+        if exact_hits:
+            return min(exact_hits, key=lambda b: (b.rect[2] - b.rect[0]) * (b.rect[3] - b.rect[1]))
+
+        cell_hits = [
+            blk for blk in blocks
+            if blk.cell_rect is not None
+            and blk.cell_rect[0] <= px <= blk.cell_rect[2]
+            and blk.cell_rect[1] <= py <= blk.cell_rect[3]
+        ]
+        if cell_hits:
+            def _dist_to_rect(b: edit_engine.EditableTextBlock) -> float:
+                x0, y0, x1, y1 = b.rect
+                dx = max(x0 - px, 0.0, px - x1)
+                dy = max(y0 - py, 0.0, py - y1)
+                return dx * dx + dy * dy
+
+            best = min(cell_hits, key=_dist_to_rect)
+            if len(cell_hits) == 1 or (best.rect[1] - 3.0 <= py <= best.rect[3] + 3.0):
+                return best
+
+        near_best = None
+        near_d2 = 2.5 * 2.5
+        for blk in blocks:
+            x0, y0, x1, y1 = blk.rect
+            dx = max(x0 - px, 0.0, px - x1)
+            dy = max(y0 - py, 0.0, py - y1)
+            d2 = dx * dx + dy * dy
+            if d2 <= near_d2:
+                near_d2 = d2
+                near_best = blk
+        return near_best
+
+    def _is_near_block_border(
+        self,
+        page_info: PageLayoutItem,
+        blk: edit_engine.EditableTextBlock,
+        scene_pt: QPointF,
+    ) -> bool:
+        sr = self._pdf_rect_to_scene(page_info, blk.rect)
+        if not sr.adjusted(-5, -5, 5, 5).contains(scene_pt):
+            return False
+        inner = sr.adjusted(4, 4, -4, -4)
+        return inner.width() <= 0 or inner.height() <= 0 or not inner.contains(scene_pt)
+
+    def _update_block_move_ghost(
+        self,
+        page_info: PageLayoutItem,
+        blk: edit_engine.EditableTextBlock,
+        new_pdf_rect: tuple[float, float, float, float],
+    ) -> None:
+        orig_sr = self._pdf_rect_to_scene(page_info, blk.rect)
+        new_sr = self._pdf_rect_to_scene(page_info, new_pdf_rect)
+
+        if self._move_origin_rect is None:
+            self._move_origin_rect = QGraphicsRectItem(orig_sr)
+            self._move_origin_rect.setPen(QPen(QColor(100, 116, 139, 170), 1.0, Qt.PenStyle.DotLine))
+            self._move_origin_rect.setBrush(QBrush(QColor(148, 163, 184, 30)))
+            self._move_origin_rect.setZValue(480)
+            self._scene.addItem(self._move_origin_rect)
+
+        if self._move_ghost_rect is None:
+            self._move_ghost_rect = QGraphicsRectItem(new_sr)
+            self._move_ghost_rect.setPen(QPen(QColor("#EA580C"), 1.8, Qt.PenStyle.SolidLine))
+            self._move_ghost_rect.setBrush(QBrush(QColor(255, 247, 237, 215)))
+            self._move_ghost_rect.setZValue(485)
+            self._scene.addItem(self._move_ghost_rect)
+        else:
+            self._move_ghost_rect.setRect(new_sr)
+
+        if self._move_ghost_label is None:
+            preview_txt = blk.text.replace("\n", " ")
+            if len(preview_txt) > 90:
+                preview_txt = preview_txt[:87] + "..."
+            lbl = QGraphicsSimpleTextItem(preview_txt)
+            f = QFont(blk.font_name)
+            f.setPixelSize(max(8, int(round(blk.font_size * page_info.scale))))
+            f.setBold(blk.bold)
+            f.setItalic(blk.italic)
+            lbl.setFont(f)
+            r, g, b = blk.color_rgb
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            txt_col = QColor("#1E293B") if lum > 0.8 else QColor(int(r * 255), int(g * 255), int(b * 255))
+            lbl.setBrush(QBrush(txt_col))
+            lbl.setZValue(486)
+            self._scene.addItem(lbl)
+            self._move_ghost_label = lbl
+        self._move_ghost_label.setPos(new_sr.left() + 1, new_sr.top() - 1)
+
     def mousePressEvent(self, event) -> None:
         scene_pt = self.mapToScene(event.position().toPoint())
 
@@ -863,53 +1361,35 @@ class PDFCanvasView(QGraphicsView):
         pdf_pt = self._scene_to_pdf(page_info, scene_pt)
 
         if self.active_tool == "edit_text":
-            blocks = self._text_block_cache.get(page_info.page_index, [])
-            px, py = pdf_pt
-            # 1) Clique exatamente dentro da caixa do texto (menor área vence em tabelas densas)
-            exact_hits = [
-                blk for blk in blocks
-                if blk.rect[0] <= px <= blk.rect[2] and blk.rect[1] <= py <= blk.rect[3]
-            ]
-            if exact_hits:
-                best = min(exact_hits, key=lambda b: (b.rect[2] - b.rect[0]) * (b.rect[3] - b.rect[1]))
-                self.text_block_clicked.emit(page_info.page_index, best)
-                return
+            self._clear_block_move_preview()
+            self._clear_image_drag_preview()
 
-            # 2) Clique dentro da mesma célula de tabela de um campo (ex.: espaço vazio à esquerda de "0,00")
-            cell_hits = [
-                blk for blk in blocks
-                if blk.cell_rect is not None
-                and blk.cell_rect[0] <= px <= blk.cell_rect[2]
-                and blk.cell_rect[1] <= py <= blk.cell_rect[3]
-            ]
-            if cell_hits:
-                def _dist_to_rect(b: edit_engine.EditableTextBlock) -> float:
-                    x0, y0, x1, y1 = b.rect
-                    dx = max(x0 - px, 0.0, px - x1)
-                    dy = max(y0 - py, 0.0, py - y1)
-                    return dx * dx + dy * dy
-
-                best = min(cell_hits, key=_dist_to_rect)
-                # Só seleciona se a célula for exclusiva ou o clique estiver na mesma faixa vertical do campo
-                if len(cell_hits) == 1 or (best.rect[1] - 3.0 <= py <= best.rect[3] + 3.0):
-                    self.text_block_clicked.emit(page_info.page_index, best)
+            # 1) Se há imagem selecionada e o usuário clicou numa alça de canto -> redimensiona
+            if self._selected_image is not None and self._selected_image[0] == page_info.page_index:
+                _, sel_xref, sel_rect = self._selected_image
+                corner = self._hit_test_image_handle(page_info, sel_rect, scene_pt)
+                if corner is not None:
+                    self._image_drag_state = (page_info, sel_xref, sel_rect, corner, scene_pt)
                     return
 
-            # 3) Tolerância curta (2.5pt) pelo bloco mais próximo sem invadir a linha de cima/baixo
-            near_best = None
-            near_d2 = 2.5 * 2.5
-            for blk in blocks:
-                x0, y0, x1, y1 = blk.rect
-                dx = max(x0 - px, 0.0, px - x1)
-                dy = max(y0 - py, 0.0, py - y1)
-                d2 = dx * dx + dy * dy
-                if d2 <= near_d2:
-                    near_d2 = d2
-                    near_best = blk
-            if near_best is not None:
-                self.text_block_clicked.emit(page_info.page_index, near_best)
+            # 2) Clique em bloco de texto (prioridade sobre imagem de fundo)
+            hit = self._hit_test_text_block(page_info, pdf_pt)
+            if hit is not None:
+                self._clear_image_selection()
+                # Aguarda soltar (clique rápido = edita texto) ou arrastar >=5px (move bloco livremente!)
+                self._pending_block_press = (page_info, hit, scene_pt, event.position())
                 return
 
+            # 3) Clique em imagem/assinatura -> seleciona e permite arrastar ou redimensionar pelos cantos
+            img_hit = self._hit_test_image(page_info, pdf_pt)
+            if img_hit is not None:
+                xref, irec = img_hit
+                self._select_image_overlay(page_info, xref, irec)
+                self._image_drag_state = (page_info, xref, irec, "move", scene_pt)
+                return
+
+            # 4) Clique em espaço/quadro vazio -> limpa seleção e abre inserção de texto herdando fonte do PDF
+            self._clear_image_selection()
             self.point_clicked.emit(page_info.page_index, pdf_pt)
             return
 
@@ -951,11 +1431,147 @@ class PDFCanvasView(QGraphicsView):
 
         super().mousePressEvent(event)
 
+    def keyPressEvent(self, event) -> None:
+        if (
+            self.active_tool == "edit_text"
+            and not self.has_active_inline_editor()
+            and self._selected_image is not None
+            and event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
+        ):
+            pno, xref, _ = self._selected_image
+            self._clear_image_selection()
+            self.image_deleted.emit(pno, xref)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def mouseMoveEvent(self, event) -> None:
+        scene_pt = self.mapToScene(event.position().toPoint())
+
+        # Arraste ou redimensionamento de imagem/assinatura
+        if self._image_drag_state is not None and self.session:
+            page_info, xref, orig_rect, mode, start_scene = self._image_drag_state
+            sc = max(0.001, page_info.scale)
+            dx_pdf = (scene_pt.x() - start_scene.x()) / sc
+            dy_pdf = (scene_pt.y() - start_scene.y()) / sc
+            ox0, oy0, ox1, oy1 = orig_rect
+            ow, oh = max(8.0, ox1 - ox0), max(8.0, oy1 - oy0)
+
+            if mode == "move":
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    if abs(dx_pdf) >= abs(dy_pdf):
+                        dy_pdf = 0.0
+                    else:
+                        dx_pdf = 0.0
+                nx0 = max(2.0, min(page_info.pdf_width - ow - 2.0, ox0 + dx_pdf))
+                ny0 = max(2.0, min(page_info.pdf_height - oh - 2.0, oy0 + dy_pdf))
+                cand = (round(nx0, 2), round(ny0, 2), round(nx0 + ow, 2), round(ny0 + oh, 2))
+                if not (event.modifiers() & Qt.KeyboardModifier.AltModifier):
+                    cand, guides = self._snap_rect_to_peers(page_info, cand, exclude_rect=orig_rect)
+                    self._show_snap_guides(page_info, guides)
+                else:
+                    self._clear_snap_guides()
+                new_rect = cand
+                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            else:
+                nx0, ny0, nx1, ny1 = ox0, oy0, ox1, oy1
+                if "l" in mode:
+                    nx0 = min(ox1 - 12.0, max(2.0, ox0 + dx_pdf))
+                if "r" in mode:
+                    nx1 = max(ox0 + 12.0, min(page_info.pdf_width - 2.0, ox1 + dx_pdf))
+                if "t" in mode:
+                    ny0 = min(oy1 - 12.0, max(2.0, oy0 + dy_pdf))
+                if "b" in mode:
+                    ny1 = max(oy0 + 12.0, min(page_info.pdf_height - 2.0, oy1 + dy_pdf))
+                # Mantém proporção por padrão; Shift libera esticamento livre
+                if not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+                    aspect = ow / oh
+                    nw = max(12.0, nx1 - nx0)
+                    nh = max(12.0, nw / aspect)
+                    if "t" in mode:
+                        ny0 = max(2.0, ny1 - nh)
+                    else:
+                        ny1 = min(page_info.pdf_height - 2.0, ny0 + nh)
+                new_rect = (round(nx0, 2), round(ny0, 2), round(nx1, 2), round(ny1, 2))
+
+            self._image_current_pdf_rect = new_rect
+            sr = self._pdf_rect_to_scene(page_info, new_rect)
+            if self._image_ghost_rect is None:
+                self._image_ghost_rect = QGraphicsRectItem(sr)
+                self._image_ghost_rect.setPen(QPen(QColor("#EA580C"), 1.8, Qt.PenStyle.DashLine))
+                self._image_ghost_rect.setBrush(QBrush(QColor(234, 88, 12, 30)))
+                self._image_ghost_rect.setZValue(485)
+                self._scene.addItem(self._image_ghost_rect)
+            else:
+                self._image_ghost_rect.setRect(sr)
+            return
+
+        # Movimentação livre de um bloco de texto (quadrado azul) ao arrastar >= 5px + guias magnéticas
+        if self._pending_block_press is not None and self.session:
+            page_info, blk, start_scene, start_view = self._pending_block_press
+            dx_v = event.position().x() - start_view.x()
+            dy_v = event.position().y() - start_view.y()
+            if not self._moving_block_active and math.hypot(dx_v, dy_v) >= 5.0:
+                self._moving_block_active = True
+                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._moving_block_active:
+                dx_scene = scene_pt.x() - start_scene.x()
+                dy_scene = scene_pt.y() - start_scene.y()
+                # Shift trava no eixo horizontal ou vertical para alinhamentos retos opcionais
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    if abs(dx_scene) >= abs(dy_scene):
+                        dy_scene = 0.0
+                    else:
+                        dx_scene = 0.0
+                sc = max(0.001, page_info.scale)
+                bx0, by0, bx1, by1 = blk.rect
+                bw = bx1 - bx0
+                bh = by1 - by0
+                nx0 = max(2.0, min(page_info.pdf_width - bw - 2.0, bx0 + dx_scene / sc))
+                ny0 = max(2.0, min(page_info.pdf_height - bh - 2.0, by0 + dy_scene / sc))
+                cand_rect = (round(nx0, 2), round(ny0, 2), round(nx0 + bw, 2), round(ny0 + bh, 2))
+                # Guias magnéticas de alinhamento (segurar Alt desativa o ímã temporariamente)
+                if not (event.modifiers() & Qt.KeyboardModifier.AltModifier):
+                    new_pdf_rect, guides = self._snap_rect_to_peers(page_info, cand_rect, exclude_rect=blk.rect)
+                    self._show_snap_guides(page_info, guides)
+                else:
+                    new_pdf_rect = cand_rect
+                    self._clear_snap_guides()
+                self._move_current_pdf_rect = new_pdf_rect
+                self._update_block_move_ghost(page_info, blk, new_pdf_rect)
+            return
+
+        # Dica visual de cursor ao passar o mouse sobre quadrados azuis ou imagens no modo Editar Texto
+        if not self._dragging and self.active_tool == "edit_text" and self.session and not self.has_active_inline_editor():
+            page_info = self._find_page_at_scene(scene_pt)
+            if page_info is not None:
+                if self._selected_image is not None and self._selected_image[0] == page_info.page_index:
+                    corner = self._hit_test_image_handle(page_info, self._selected_image[2], scene_pt)
+                    if corner in ("tl", "br"):
+                        self.viewport().setCursor(Qt.CursorShape.SizeFDiagCursor)
+                        super().mouseMoveEvent(event)
+                        return
+                    if corner in ("tr", "bl"):
+                        self.viewport().setCursor(Qt.CursorShape.SizeBDiagCursor)
+                        super().mouseMoveEvent(event)
+                        return
+                pdf_pt = self._scene_to_pdf(page_info, scene_pt)
+                hit = self._hit_test_text_block(page_info, pdf_pt)
+                if hit is not None:
+                    if self._is_near_block_border(page_info, hit, scene_pt):
+                        self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
+                    else:
+                        self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+                elif self._hit_test_image(page_info, pdf_pt) is not None:
+                    self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
+                else:
+                    self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+            super().mouseMoveEvent(event)
+            return
+
         if not self._dragging or not self.session:
             super().mouseMoveEvent(event)
             return
-        scene_pt = self.mapToScene(event.position().toPoint())
         page_info = next((p for p in self._page_layouts if p.page_index == self._drag_page), None)
         if page_info is None:
             return
@@ -972,6 +1588,29 @@ class PDFCanvasView(QGraphicsView):
             self._rubber_item.setRect(rect)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._image_drag_state is not None and self.session:
+            page_info, xref, orig_rect, _, _ = self._image_drag_state
+            new_rect = self._image_current_pdf_rect
+            self._clear_image_drag_preview()
+            self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
+            if new_rect is not None and any(abs(a - b) >= 1.5 for a, b in zip(new_rect, orig_rect)):
+                self._clear_image_selection()
+                self.image_moved_or_resized.emit(page_info.page_index, xref, orig_rect, new_rect)
+            return
+
+        if self._pending_block_press is not None and self.session:
+            page_info, blk, _, _ = self._pending_block_press
+            was_moving = self._moving_block_active
+            new_pdf_rect = self._move_current_pdf_rect
+            self._clear_block_move_preview()
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+            if was_moving and new_pdf_rect is not None:
+                if abs(new_pdf_rect[0] - blk.rect[0]) >= 1.0 or abs(new_pdf_rect[1] - blk.rect[1]) >= 1.0:
+                    self.text_block_moved.emit(page_info.page_index, blk, new_pdf_rect)
+            else:
+                self.text_block_clicked.emit(page_info.page_index, blk)
+            return
+
         if not self._dragging or not self.session:
             super().mouseReleaseEvent(event)
             return

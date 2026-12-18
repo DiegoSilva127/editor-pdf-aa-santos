@@ -5,9 +5,11 @@ from editor_pdf_diego.core.ofx.models import (
     OFXTransaction,
     PDFParseError,
     PDFScannedError,
+    merge_ofx_statements,
     parse_br_amount,
     parse_br_date,
     sanitize_ofx_memo,
+    standardize_ofx_memo,
 )
 from editor_pdf_diego.core.ofx.reader import parse_ofx_file, parse_ofx_text
 from editor_pdf_diego.core.ofx.writer import statement_to_ofx_text, write_ofx_file
@@ -26,6 +28,8 @@ __all__ = [
     "parse_br_amount",
     "parse_br_date",
     "sanitize_ofx_memo",
+    "standardize_ofx_memo",
+    "merge_ofx_statements",
     "parse_ofx_file",
     "parse_ofx_text",
     "statement_to_ofx_text",

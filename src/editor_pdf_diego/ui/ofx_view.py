@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSizePolicy,
@@ -40,11 +41,13 @@ from editor_pdf_diego.core.ofx import (
     export_statement_to_csv,
     export_statement_to_excel,
     import_statement_from_tabular,
+    merge_ofx_statements,
     parse_br_amount,
     parse_br_date,
     parse_ofx_file,
     read_tabular_preview,
     sanitize_ofx_memo,
+    standardize_ofx_memo,
     write_ofx_file,
 )
 from editor_pdf_diego.core.ofx.models import format_brl
@@ -907,6 +910,51 @@ class _EditableOfxTable(QTableWidget):
             self._updating = False
         self.data_changed.emit()
 
+    def standardize_all_memos(
+        self,
+        uppercase: bool = True,
+        strip_accents: bool = True,
+        remove_redundant_prefixes: bool = False,
+    ) -> None:
+        """Padroniza todos os históricos (MEMO) da tabela em lote (ex.: MAIÚSCULAS sem acentos para o Domínio)."""
+        self._updating = True
+        try:
+            for r in range(self.rowCount()):
+                it = self.item(r, 1)
+                if it is not None:
+                    clean = standardize_ofx_memo(
+                        it.text(),
+                        uppercase=uppercase,
+                        strip_accents=strip_accents,
+                        remove_redundant_prefixes=remove_redundant_prefixes,
+                    )
+                    it.setText(clean)
+                    it.setToolTip(clean)
+        finally:
+            self._updating = False
+        self.data_changed.emit()
+
+    def apply_filter(self, query: str) -> tuple[int, int]:
+        """Filtra visualmente linhas por data, descrição, tipo (C/D), valor ou FITID sem remover linhas ocultas."""
+        q = (query or "").strip().lower()
+        total = self.rowCount()
+        visible = 0
+        for r in range(total):
+            if not q:
+                self.setRowHidden(r, False)
+                visible += 1
+                continue
+            d_txt = self.item(r, 0).text().lower() if self.item(r, 0) else ""
+            m_txt = self.item(r, 1).text().lower() if self.item(r, 1) else ""
+            t_txt = "c credito crédito" if self.row_is_credit(r) else "d debito débito"
+            v_txt = self.item(r, 3).text().lower() if self.item(r, 3) else ""
+            f_txt = self.item(r, 4).text().lower() if self.item(r, 4) else ""
+            match = q in d_txt or q in m_txt or q in t_txt or q in v_txt or q in f_txt
+            self.setRowHidden(r, not match)
+            if match:
+                visible += 1
+        return (visible, total)
+
     def set_fitids(self, fitids: list[str]) -> None:
         self._updating = True
         try:
@@ -1125,10 +1173,31 @@ class _PdfToOfxTab(QWidget):
         self.btn_regen_fitid.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_regen_fitid.clicked.connect(self._regenerate_fitids)
 
-        self.btn_clean_memo = QPushButton("Limpar MEMOs")
-        self.btn_clean_memo.setToolTip("Remover acentos quebrados e caracteres inválidos para OFX SGML")
+        self.btn_clean_memo = QPushButton("Padronizar MEMO ▾")
+        self.btn_clean_memo.setToolTip("Limpar caracteres inválidos, padronizar MAIÚSCULAS sem acentos ou remover prefixos bancários")
         self.btn_clean_memo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clean_memo.clicked.connect(self._clean_memos)
+        memo_menu = QMenu(self)
+        memo_menu.addAction("Limpar caracteres inválidos (OFX SGML)", self._clean_memos)
+        memo_menu.addAction(
+            "MAIÚSCULAS sem acentos (padrão Domínio)",
+            lambda: self.table.standardize_all_memos(uppercase=True, strip_accents=True, remove_redundant_prefixes=False),
+        )
+        memo_menu.addAction(
+            "MAIÚSCULAS + remover prefixos repetitivos (PIX/PAGTO)",
+            lambda: self.table.standardize_all_memos(uppercase=True, strip_accents=True, remove_redundant_prefixes=True),
+        )
+        self.btn_clean_memo.setMenu(memo_menu)
+
+        self.ed_filter = QLineEdit()
+        self.ed_filter.setPlaceholderText("Filtrar lançamentos...")
+        self.ed_filter.setClearButtonEnabled(True)
+        self.ed_filter.setMinimumWidth(145)
+        self.ed_filter.setMaximumWidth(210)
+        self.ed_filter.textChanged.connect(self._on_filter_changed)
+
+        self.lbl_filter_count = QLabel("")
+        self.lbl_filter_count.setFont(QFont("Segoe UI", 8.0, QFont.Weight.DemiBold))
+        self.lbl_filter_count.setVisible(False)
 
         self.btn_toggle_meta = QToolButton()
         self.btn_toggle_meta.setCheckable(True)
@@ -1138,6 +1207,12 @@ class _PdfToOfxTab(QWidget):
         self.btn_toggle_meta.setProperty("class", "RibbonBtn")
         self.btn_toggle_meta.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_meta.toggled.connect(self.meta_bar.setVisible)
+
+        self.btn_export_merged = QPushButton("Unificar em 1 OFX...")
+        self.btn_export_merged.setToolTip("Juntar todos os meses/PDFs carregados em um único arquivo OFX anual/consolidado")
+        self.btn_export_merged.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_export_merged.clicked.connect(self._export_merged_ofx)
+        self.btn_export_merged.setVisible(False)
 
         self.btn_export_batch = QPushButton("Baixar Lote (.ofx)...")
         self.btn_export_batch.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1161,7 +1236,10 @@ class _PdfToOfxTab(QWidget):
             self.btn_toggle_meta,
         ):
             edit_tb.addWidget(b)
+        edit_tb.addWidget(self.ed_filter)
+        edit_tb.addWidget(self.lbl_filter_count)
         edit_tb.addStretch(1)
+        edit_tb.addWidget(self.btn_export_merged)
         edit_tb.addWidget(self.btn_export_batch)
         edit_tb.addWidget(self.btn_export_primary)
         root.addLayout(edit_tb)
@@ -1250,7 +1328,9 @@ class _PdfToOfxTab(QWidget):
                 stmt = DEFAULT_BANK_REGISTRY.parse_pdf(fp, parser_id=parser_id, password=password)
                 if stmt.count > 0:
                     ok_count += 1
-                    label = f"✔  {name}  —  {stmt.count} lanç. ({stmt.parser_label})"
+                    rec_ok, _ = stmt.balance_reconciliation()
+                    bal_tag = " • ✔ saldo" if rec_ok is True else (" • ⚠ saldo" if rec_ok is False else "")
+                    label = f"✔  {name}  —  {stmt.count} lanç. ({stmt.parser_label}{bal_tag})"
                     sev = "warning" if stmt.warnings else ""
                 else:
                     label = f"⚠  {name}  —  0 lançamentos encontrados"
@@ -1298,9 +1378,13 @@ class _PdfToOfxTab(QWidget):
         if stmt is not None and (stmt.count > 0 or rec.get("statement") is not None):
             rec["statement"] = stmt
             name = Path(rec["path"]).name
+            rec_ok, _ = stmt.balance_reconciliation()
+            bal_tag = " • ✔ saldo" if rec_ok is True else (" • ⚠ saldo" if rec_ok is False else "")
             tag = f"✔  {name}  —  {stmt.count} lanç."
             if stmt.parser_label:
-                tag += f" ({stmt.parser_label})"
+                tag += f" ({stmt.parser_label}{bal_tag})"
+            elif bal_tag:
+                tag += bal_tag
             self.file_combo.blockSignals(True)
             self.file_combo.setItemText(self._active_record_idx, tag)
             self.file_combo.blockSignals(False)
@@ -1331,6 +1415,7 @@ class _PdfToOfxTab(QWidget):
 
             self.meta_bar.load_from_statement(stmt)
             self.table.load_transactions(stmt.transactions if stmt is not None else [])
+            self._on_filter_changed(self.ed_filter.text())
             self.kpi_bar.update_from_statement(stmt)
         finally:
             self._loading_ui = False
@@ -1381,6 +1466,14 @@ class _PdfToOfxTab(QWidget):
 
     def _clean_memos(self) -> None:
         self.table.sanitize_all_memos()
+
+    def _on_filter_changed(self, text: str) -> None:
+        vis, tot = self.table.apply_filter(text)
+        if text.strip() and tot > 0:
+            self.lbl_filter_count.setText(f"{vis}/{tot}")
+            self.lbl_filter_count.setVisible(True)
+        else:
+            self.lbl_filter_count.setVisible(False)
 
     def build_statement_from_screen(
         self,
@@ -1455,10 +1548,58 @@ class _PdfToOfxTab(QWidget):
 
     def _update_batch_button(self) -> None:
         valid = self._valid_batch_statements()
-        self.btn_export_batch.setVisible(len(self._records) >= 2)
+        multi = len(self._records) >= 2
+        self.btn_export_batch.setVisible(multi)
         self.btn_export_batch.setText(f"Baixar Lote ({len(valid)} OFX)...")
+        self.btn_export_merged.setVisible(multi and len(valid) >= 2)
         if self._records:
             self.lbl_queue_badge.setText(f"{len(valid)}/{len(self._records)}")
+
+    def export_merged_to_path(self, out_path: str) -> tuple[bool, str]:
+        """Unifica todos os extratos válidos da fila em um único OFX consolidado e grava no destino."""
+        self._save_active_edits_to_record()
+        valid = self._valid_batch_statements()
+        if len(valid) < 2:
+            return (False, "Carregue ao menos 2 extratos PDF válidos para unificar em 1 único OFX.")
+        merged = merge_ofx_statements([st for _, st in valid])
+        target = out_path.strip()
+        if not target.lower().endswith(".ofx"):
+            target += ".ofx"
+        saved = write_ofx_file(merged, target)
+        return (True, saved)
+
+    def _export_merged_ofx(self) -> None:
+        self._save_active_edits_to_record()
+        valid = self._valid_batch_statements()
+        if len(valid) < 2:
+            QMessageBox.warning(self, APP_NAME, "Carregue ao menos 2 extratos válidos para unificar em 1 OFX.")
+            return
+        merged = merge_ofx_statements([st for _, st in valid])
+        first_src = Path(valid[0][0])
+        default_name = str(
+            first_src.with_name(
+                f"consolidado_{merged.bank_id}_{merged.effective_dt_start.strftime('%Y-%m')}_a_{merged.effective_dt_end.strftime('%Y-%m')}.ofx"
+            )
+        )
+        out_path, _ = QFileDialog.getSaveFileName(self, "Salvar OFX Consolidado (Unificado)", default_name, "Arquivo OFX (*.ofx)")
+        if not out_path:
+            return
+        if not out_path.lower().endswith(".ofx"):
+            out_path += ".ofx"
+        try:
+            saved = write_ofx_file(merged, out_path)
+            QMessageBox.information(
+                self,
+                APP_NAME,
+                f"OFX consolidado gerado com sucesso ({len(valid)} extratos unificados)!\n\n"
+                f"• Período: {merged.effective_dt_start.strftime('%d/%m/%Y')} a {merged.effective_dt_end.strftime('%d/%m/%Y')}\n"
+                f"• Total de lançamentos: {merged.count}\n"
+                f"• Créditos: R$ {format_brl(merged.total_credits)}\n"
+                f"• Débitos: R$ {format_brl(merged.total_debits)}\n"
+                f"• Arquivo salvo em: {saved}",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Erro ao Unificar OFX", str(exc))
 
     def export_current_to_path(self, out_path: str) -> tuple[bool, str]:
         """Valida os dados editados na tela e grava o arquivo OFX no caminho indicado."""
@@ -1540,7 +1681,9 @@ class _PdfToOfxTab(QWidget):
             target = Path(out_dir) / f"{Path(src_path).stem}.ofx"
             try:
                 write_ofx_file(st_copy, str(target))
-                saved_files.append(f"• {target.name} ({st_copy.count} lanç.)")
+                rec_ok, _ = st_copy.balance_reconciliation()
+                selo = " • ✔ saldo conferido" if rec_ok is True else (" • ⚠ divergência no saldo" if rec_ok is False else "")
+                saved_files.append(f"• {target.name} ({st_copy.count} lanç.{selo})")
             except Exception as exc:
                 errors.append(f"• {Path(src_path).name}: {exc}")
 
@@ -2312,9 +2455,26 @@ class _EditOfxTab(QWidget):
         self.btn_regen_fitid.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_regen_fitid.clicked.connect(self.regenerate_fitids)
 
-        self.btn_clean_memo = QPushButton("Limpar MEMOs")
+        self.btn_clean_memo = QPushButton("Padronizar MEMO ▾")
         self.btn_clean_memo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clean_memo.clicked.connect(self.sanitize_all_memos)
+        ed_memo_menu = QMenu(self)
+        ed_memo_menu.addAction("Limpar caracteres inválidos (OFX SGML)", self.sanitize_all_memos)
+        ed_memo_menu.addAction(
+            "MAIÚSCULAS sem acentos (padrão Domínio)",
+            lambda: self.table.standardize_all_memos(uppercase=True, strip_accents=True, remove_redundant_prefixes=False),
+        )
+        ed_memo_menu.addAction(
+            "MAIÚSCULAS + remover prefixos repetitivos (PIX/PAGTO)",
+            lambda: self.table.standardize_all_memos(uppercase=True, strip_accents=True, remove_redundant_prefixes=True),
+        )
+        self.btn_clean_memo.setMenu(ed_memo_menu)
+
+        self.ed_filter = QLineEdit()
+        self.ed_filter.setPlaceholderText("Filtrar lançamentos...")
+        self.ed_filter.setClearButtonEnabled(True)
+        self.ed_filter.setMinimumWidth(145)
+        self.ed_filter.setMaximumWidth(210)
+        self.ed_filter.textChanged.connect(self._on_filter_changed)
 
         self.btn_save_ofx = QPushButton("  Salvar OFX")
         self.btn_save_ofx.setProperty("class", "PrimaryBtn")
@@ -2324,6 +2484,7 @@ class _EditOfxTab(QWidget):
 
         for b in (self.btn_add_row, self.btn_del_rows, self.btn_invert, self.btn_regen_fitid, self.btn_clean_memo):
             tb.addWidget(b)
+        tb.addWidget(self.ed_filter)
         tb.addStretch(1)
         tb.addWidget(self.btn_save_ofx)
         root.addLayout(tb)
@@ -2397,6 +2558,9 @@ class _EditOfxTab(QWidget):
 
     def sanitize_all_memos(self) -> None:
         self.table.sanitize_all_memos()
+
+    def _on_filter_changed(self, text: str) -> None:
+        self.table.apply_filter(text)
 
     def build_statement(self, force_fitids: bool = False) -> OFXStatement:
         txs, _ = self.table.extract_transactions(strict=False)

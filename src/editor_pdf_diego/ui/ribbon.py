@@ -299,6 +299,7 @@ class RibbonWidget(QWidget):
                     self._make_ribbon_btn("Para Excel", "convert", "export_excel", "Converter tabelas do PDF para Excel (.xlsx)"),
                     self._make_ribbon_btn("Para PPT", "convert", "export_ppt", "Converter PDF para PowerPoint (.pptx)"),
                     self._make_ribbon_btn("Para PDF/A", "pdfa", "export_pdfa", "Converter para PDF/A (ISO 19005 — PJe, SEI e Arquivamento)"),
+                    self._make_ribbon_btn("Validar PDF/A", "validate", "validate_pdfa", "Verificar se o PDF atual atende às exigências de PDF/A (Junta Comercial, PJe e SEI)"),
                     self._make_ribbon_btn("Para Imagem", "image", "export_images", "Exportar páginas para PNG/JPG/TIFF/WEBP"),
                     self._make_ribbon_btn("Para TXT", "edit_text", "export_txt", "Exportar texto simples (.txt)"),
                     self._make_ribbon_btn("HTML / MD", "convert", "export_other", "Exportar para HTML, Markdown, RTF ou PDF/A"),

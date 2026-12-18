@@ -19,12 +19,14 @@ from editor_pdf_diego.core.ofx import (
     export_statement_to_csv,
     export_statement_to_excel,
     import_statement_from_tabular,
+    merge_ofx_statements,
     parse_br_amount,
     parse_br_date,
     parse_ofx_file,
     parse_ofx_text,
     read_tabular_preview,
     sanitize_ofx_memo,
+    standardize_ofx_memo,
     statement_to_ofx_text,
     write_ofx_file,
 )
@@ -527,3 +529,88 @@ def test_excel_csv_roundtrip_to_ofx(tmp_path: Path):
     ofx_txt = statement_to_ofx_text(stmt_split)
     assert "<TRNAMT>500.00</TRNAMT>" in ofx_txt
     assert "<TRNAMT>-125.40</TRNAMT>" in ofx_txt
+
+
+def test_standardize_ofx_memo_and_merge_multi_month_statements(tmp_path: Path):
+    """Valida padronização em massa de MEMO (Domínio Sistemas) e unificação cronológica de múltiplos meses em 1 OFX."""
+    assert (
+        standardize_ofx_memo("Pix enviado - João & Cia <Ltda>", uppercase=True, strip_accents=True, remove_redundant_prefixes=False)
+        == "PIX ENVIADO - JOAO E CIA LTDA"
+    )
+    assert (
+        standardize_ofx_memo("Pix enviado - João & Cia", uppercase=True, strip_accents=True, remove_redundant_prefixes=True)
+        == "JOAO E CIA"
+    )
+    assert (
+        standardize_ofx_memo("Pagamento de boleto: Energia Elétrica", uppercase=True, strip_accents=True, remove_redundant_prefixes=True)
+        == "ENERGIA ELETRICA"
+    )
+
+    jan = OFXStatement(
+        bank_id="341",
+        bank_name="Itaú Unibanco S.A.",
+        branch_id="0447",
+        acct_id="0016867-5",
+        dt_start=dt.date(2026, 1, 1),
+        dt_end=dt.date(2026, 1, 31),
+        opening_balance=Decimal("1000.00"),
+        closing_balance=Decimal("1500.00"),
+        transactions=[
+            OFXTransaction(date=dt.date(2026, 1, 10), amount=Decimal("800.00"), memo="CLIENTE JAN"),
+            OFXTransaction(date=dt.date(2026, 1, 20), amount=Decimal("-300.00"), memo="FORNECEDOR JAN"),
+        ],
+    )
+    fev = OFXStatement(
+        bank_id="341",
+        bank_name="Itaú Unibanco S.A.",
+        branch_id="0447",
+        acct_id="0016867-5",
+        dt_start=dt.date(2026, 2, 1),
+        dt_end=dt.date(2026, 2, 28),
+        opening_balance=Decimal("1500.00"),
+        closing_balance=Decimal("1250.00"),
+        transactions=[
+            OFXTransaction(date=dt.date(2026, 2, 5), amount=Decimal("-250.00"), memo="ALUGUEL FEV"),
+        ],
+    )
+    mar = OFXStatement(
+        bank_id="341",
+        bank_name="Itaú Unibanco S.A.",
+        branch_id="0447",
+        acct_id="0016867-5",
+        dt_start=dt.date(2026, 3, 1),
+        dt_end=dt.date(2026, 3, 31),
+        opening_balance=Decimal("1250.00"),
+        closing_balance=Decimal("2250.00"),
+        transactions=[
+            OFXTransaction(date=dt.date(2026, 3, 12), amount=Decimal("1000.00"), memo="RECEITA MAR"),
+        ],
+    )
+
+    # Passa fora de ordem para confirmar ordenação cronológica automática
+    merged = merge_ofx_statements([mar, jan, fev])
+    assert merged.count == 4
+    assert merged.dt_start == dt.date(2026, 1, 1)
+    assert merged.dt_end == dt.date(2026, 3, 31)
+    assert merged.opening_balance == Decimal("1000.00")
+    assert merged.closing_balance == Decimal("2250.00")
+    assert [t.date for t in merged.transactions] == [
+        dt.date(2026, 1, 10),
+        dt.date(2026, 1, 20),
+        dt.date(2026, 2, 5),
+        dt.date(2026, 3, 12),
+    ]
+    # Conferência de saldo consolidado bate com 100% de exatidão!
+    ok, _ = merged.balance_reconciliation()
+    assert ok is True
+    # FITIDs únicos garantidos
+    fitids = [t.fitid for t in merged.transactions]
+    assert len(set(fitids)) == 4
+
+    out_file = tmp_path / "anual_consolidado.ofx"
+    write_ofx_file(merged, str(out_file))
+    reloaded = parse_ofx_file(str(out_file))
+    assert reloaded.count == 4
+    assert reloaded.total_credits == Decimal("1800.00")
+    assert reloaded.total_debits == Decimal("550.00")
+    assert reloaded.closing_balance == Decimal("2250.00")

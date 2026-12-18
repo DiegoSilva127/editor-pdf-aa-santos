@@ -476,6 +476,185 @@ def test_borderless_table_multispace_columns_and_exact_font_matching():
         sess.close()
 
 
+def test_free_move_text_block_preserves_font_borders_and_undo():
+    """Garante que mover livremente um bloco de texto (ex.: campo azul em DARF/tabela) preserva fonte, cor, bordas e suporta Ctrl+Z."""
+    import fitz
+
+    sess = PDFDocumentSession.create_blank(pages=1)
+    try:
+        page = sess.doc[0]
+        # Desenha faixa verde estilo DARF com texto branco + célula com borda
+        page.draw_rect(fitz.Rect(380, 120, 540, 148), color=(0.3, 0.6, 0.1), fill=(0.4, 0.68, 0.12))
+        page.insert_text((445, 138), "30/12/2026", fontsize=12.0, fontname="hebo", color=(1, 1, 1))
+        page.draw_rect(fitz.Rect(40, 120, 260, 148), color=(0, 0, 0), width=0.8)
+        page.insert_text((50, 138), "D DA SILVA SOUZA ACAI", fontsize=10.0, fontname="hebo", color=(0, 0, 0))
+
+        drawings_before = len(page.get_drawings())
+        blocks = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        date_blks = [b for b in blocks if b.text == "30/12/2026"]
+        assert len(date_blks) == 1
+        blk = date_blks[0]
+        orig_rect = blk.rect
+        bw = orig_rect[2] - orig_rect[0]
+        bh = orig_rect[3] - orig_rect[1]
+
+        # Move livremente para uma nova posição distante (x=180, y=300)
+        new_rect = (180.0, 300.0, 180.0 + bw, 300.0 + bh)
+        edit_engine.move_text_block(sess, 0, blk, new_rect)
+
+        # Faixa verde e bordas da tabela devem continuar 100% intactas!
+        assert len(page.get_drawings()) == drawings_before
+        blocks_after = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        moved_blks = [b for b in blocks_after if b.text == "30/12/2026"]
+        assert len(moved_blks) == 1
+        mb = moved_blks[0]
+        assert abs(mb.rect[0] - 180.0) <= 3.0
+        assert abs(mb.rect[1] - 300.0) <= 3.0
+        assert mb.bold is True
+        assert mb.color_rgb[0] > 0.9 and mb.color_rgb[1] > 0.9 and mb.color_rgb[2] > 0.9
+
+        # Outro campo não foi tocado
+        assert any(b.text == "D DA SILVA SOUZA ACAI" for b in blocks_after)
+
+        # Desfazer (Ctrl+Z) devolve exatamente para a posição original
+        assert sess.undo() is True
+        blocks_undo = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        restored = [b for b in blocks_undo if b.text == "30/12/2026"]
+        assert len(restored) == 1
+        assert abs(restored[0].rect[0] - orig_rect[0]) <= 1.0
+        assert abs(restored[0].rect[1] - orig_rect[1]) <= 1.0
+    finally:
+        sess.close()
+
+
+def test_delete_duplicate_text_block_and_empty_click_defaults():
+    """Valida exclusão segura (preservando bordas + Undo), duplicação com mesma fonte e clique em célula vazia."""
+    import fitz
+
+    sess = PDFDocumentSession.create_blank(pages=1)
+    try:
+        page = sess.doc[0]
+        # Tabela de 2 células: esquerda preenchida (Times New Roman 9pt) e direita totalmente vazia
+        page.draw_rect(fitz.Rect(40, 80, 300, 110), color=(0, 0, 0), width=0.8)
+        page.draw_rect(fitz.Rect(300, 80, 520, 110), color=(0, 0, 0), width=0.8)
+        edit_engine.add_text_box(
+            sess,
+            0,
+            (46, 86, 290, 106),
+            "Campo Principal",
+            font_family="Times New Roman",
+            font_size=9.5,
+            bold=True,
+            serif=True,
+        )
+        drawings_before = len(page.get_drawings())
+
+        # 1) Clique na célula vazia à direita (x=360, y=95) deve herdar Times New Roman 9.5pt e detectar cell_rect [300..520]
+        defaults = edit_engine.detect_empty_click_defaults(sess, 0, (360.0, 95.0))
+        assert defaults["font_family"] == "Times New Roman"
+        assert abs(defaults["font_size"] - 9.5) <= 0.6
+        assert defaults["cell_rect"] is not None
+        cx0, cy0, cx1, cy1 = defaults["cell_rect"]
+        assert abs(cx0 - 300.0) <= 2.0 and abs(cx1 - 520.0) <= 2.0
+        assert abs(cy0 - 80.0) <= 2.0 and abs(cy1 - 110.0) <= 2.0
+
+        # Insere texto herdado na célula vazia
+        edit_engine.add_text_box(
+            sess,
+            0,
+            defaults["target_rect"],
+            "Valor Preenchido",
+            font_family=defaults["font_family"],
+            font_size=defaults["font_size"],
+            color_rgb=defaults["color_rgb"],
+            serif=defaults["serif"],
+        )
+        assert "Valor Preenchido" in sess.extract_page_text(0)
+
+        # 2) Duplica o bloco principal abaixo mantendo negrito e fonte serifada
+        blocks = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        orig = next(b for b in blocks if b.text == "Campo Principal")
+        dup_rect = edit_engine.duplicate_text_block(sess, 0, orig, dx=0.0, dy=40.0)
+        assert dup_rect[1] > orig.rect[1] + 30.0
+        blocks_after_dup = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        matches = [b for b in blocks_after_dup if b.text == "Campo Principal"]
+        assert len(matches) == 2
+        assert all(m.bold is True for m in matches)
+
+        # 3) Exclui o bloco original preservando 100% das bordas e a cópia duplicada
+        edit_engine.delete_text_block(sess, 0, orig)
+        assert len(page.get_drawings()) == drawings_before
+        blocks_after_del = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        rem = [b for b in blocks_after_del if b.text == "Campo Principal"]
+        assert len(rem) == 1
+        assert rem[0].rect[1] > orig.rect[1] + 30.0
+
+        # Undo restaura o bloco original
+        assert sess.undo() is True
+        blocks_restored = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        assert len([b for b in blocks_restored if b.text == "Campo Principal"]) == 2
+    finally:
+        sess.close()
+
+
+def test_move_or_resize_transparent_image_preserves_alpha_and_text(tmp_path: Path):
+    """Valida movimentação e redimensionamento de imagem/assinatura transparente preservando canal alfa, texto e bordas."""
+    import fitz
+
+    # Cria assinatura PNG RGBA com fundo transparente (alpha=0) e traço azul (alpha=255)
+    sig_img = Image.new("RGBA", (160, 80), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(sig_img)
+    draw.line([(16, 40), (144, 40)], fill=(15, 40, 180, 255), width=8)
+    sig_path = tmp_path / "assinatura_alpha.png"
+    sig_img.save(str(sig_path), format="PNG")
+
+    sess = PDFDocumentSession.create_blank(pages=1)
+    try:
+        page = sess.doc[0]
+        page.draw_rect(fitz.Rect(30, 30, 560, 780), color=(0, 0, 0), width=0.8)
+        page.insert_text((45, 50), "Contrato Assinado", fontsize=11.0, fontname="helv")
+        drawings_before = len(page.get_drawings())
+
+        orig_rect = (60.0, 90.0, 180.0, 150.0)
+        xref = edit_engine.insert_image(sess, 0, str(sig_path), orig_rect, keep_proportion=False)
+        imgs_before = edit_engine.list_page_images(sess, 0)
+        assert len(imgs_before) == 1
+
+        # Move e amplia a assinatura para nova posição (240, 280, 440, 380)
+        new_rect = (240.0, 280.0, 440.0, 380.0)
+        new_xref = edit_engine.move_or_resize_image(sess, 0, xref, orig_rect, new_rect)
+        assert new_xref > 0
+
+        # Bordas e texto permanecem intactos
+        assert len(page.get_drawings()) == drawings_before
+        assert "Contrato Assinado" in sess.extract_page_text(0)
+
+        imgs_after = edit_engine.list_page_images(sess, 0)
+        assert len(imgs_after) == 1
+        r_after = imgs_after[0].rects[0]
+        assert abs(r_after[0] - 240.0) <= 2.0
+        assert abs(r_after[1] - 280.0) <= 2.0
+        assert abs((r_after[2] - r_after[0]) - 200.0) <= 2.0
+        assert abs((r_after[3] - r_after[1]) - 100.0) <= 2.0
+
+        # Transparência real preservada no PNG extraído com SMask!
+        png_bytes = edit_engine._extract_image_png_bytes_with_alpha(sess.doc, imgs_after[0].xref)
+        reopened = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+        alphas = list(reopened.getchannel("A").getdata())
+        assert min(alphas) == 0 and max(alphas) == 255
+
+        # Undo devolve a assinatura para a posição e tamanho originais
+        assert sess.undo() is True
+        imgs_undo = edit_engine.list_page_images(sess, 0)
+        assert len(imgs_undo) == 1
+        r_undo = imgs_undo[0].rects[0]
+        assert abs(r_undo[0] - orig_rect[0]) <= 2.0
+        assert abs(r_undo[1] - orig_rect[1]) <= 2.0
+    finally:
+        sess.close()
+
+
+
 
 
 
