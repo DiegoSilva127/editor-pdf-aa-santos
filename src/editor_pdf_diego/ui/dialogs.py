@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -702,6 +703,216 @@ class SplitDialog(QDialog):
         return {"mode": "ranges", "ranges": [s.strip() for s in self.ranges_edit.text().split(";") if s.strip()]}
 
 
+class SmartSplitDialog(QDialog):
+    """Dividir PDF renomeando cada arquivo automaticamente pelo Nome ou CPF/CNPJ encontrado na página."""
+
+    def __init__(self, session: PDFDocumentSession, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Dividir PDF por Nome / CPF (Holerites, Informes e Guias)")
+        self.resize(650, 500)
+        self.session = session
+
+        lay = QVBoxLayout(self)
+        info = QLabel(
+            "Separa um PDF com vários documentos (ex.: 30 Informes ou Holerites) e renomeia cada arquivo "
+            "automaticamente pelo Nome ou CPF/CNPJ lido na própria página."
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+
+        form = QFormLayout()
+        self.split_mode_cb = QComboBox()
+        self.split_mode_cb.addItem("Por número fixo de páginas (ex.: 1 pág. por pessoa)", "per_n_pages")
+        self.split_mode_cb.addItem("Quebrar toda vez que encontrar palavra-chave", "keyword")
+        self.sp_pages = QSpinBox()
+        self.sp_pages.setRange(1, max(1, session.page_count))
+        self.sp_pages.setValue(1)
+        self.ed_keyword = QLineEdit()
+        self.ed_keyword.setPlaceholderText("Ex.: Comprovante de Rendimentos ou Recibo de Pagamento")
+
+        self.naming_cb = QComboBox()
+        self.naming_cb.addItem("Automático (Nome + CPF/CNPJ encontrado)", "auto_name_cpf")
+        self.naming_cb.addItem("Apenas CPF / CNPJ", "cpf_cnpj")
+        self.naming_cb.addItem("Texto após rótulo personalizado", "after_label")
+        self.naming_cb.addItem("Prefixo + Numeração sequencial", "prefix_seq")
+
+        self.ed_label = QLineEdit()
+        self.ed_label.setPlaceholderText("Opcional — ex.: Nome Completo, Funcionário, Beneficiário")
+        self.ed_prefix = QLineEdit()
+        self.ed_prefix.setPlaceholderText("Opcional — ex.: Informe_2026 ou Holerite_12-2026")
+
+        form.addRow("Como dividir:", self.split_mode_cb)
+        form.addRow("Páginas por arquivo:", self.sp_pages)
+        form.addRow("Palavra-chave (opcional):", self.ed_keyword)
+        form.addRow("Regra de nome:", self.naming_cb)
+        form.addRow("Rótulo do nome:", self.ed_label)
+        form.addRow("Prefixo (opcional):", self.ed_prefix)
+        lay.addLayout(form)
+
+        self.preview_table = QTableWidget(0, 2)
+        self.preview_table.setHorizontalHeaderLabels(["Páginas", "Nome do arquivo que será gerado"])
+        self.preview_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.preview_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        lay.addWidget(QLabel("Pré-visualização dos arquivos:"))
+        lay.addWidget(self.preview_table, 1)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText("Escolher Pasta e Dividir")
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+        for sig in (
+            self.split_mode_cb.currentIndexChanged,
+            self.sp_pages.valueChanged,
+            self.ed_keyword.textChanged,
+            self.naming_cb.currentIndexChanged,
+            self.ed_label.textChanged,
+            self.ed_prefix.textChanged,
+        ):
+            sig.connect(self.refresh_preview)
+        self.refresh_preview()
+
+    def get_values(self) -> dict[str, Any]:
+        return {
+            "split_mode": str(self.split_mode_cb.currentData()),
+            "pages_per_file": self.sp_pages.value(),
+            "keyword": self.ed_keyword.text().strip(),
+            "naming_mode": str(self.naming_cb.currentData()),
+            "custom_label": self.ed_label.text().strip(),
+            "prefix": self.ed_prefix.text().strip(),
+        }
+
+    def refresh_preview(self) -> None:
+        v = self.get_values()
+        is_kw = v["split_mode"] == "keyword"
+        self.sp_pages.setEnabled(not is_kw)
+        self.ed_keyword.setEnabled(is_kw)
+        plan = page_engine.plan_smart_split(self.session.doc, **v)
+        self.preview_table.setRowCount(len(plan))
+        for r, item in enumerate(plan):
+            pgs = item["pages"]
+            pg_txt = f"Pág. {pgs[0] + 1}" if len(pgs) == 1 else f"Págs. {pgs[0] + 1}–{pgs[-1] + 1}"
+            self.preview_table.setItem(r, 0, QTableWidgetItem(pg_txt))
+            self.preview_table.setItem(r, 1, QTableWidgetItem(item["filename"]))
+
+
+class FavoriteStampsDialog(QDialog):
+    """Gerenciador e seletor rápido de Carimbos e Assinaturas Favoritos em 1 clique."""
+
+    def __init__(self, settings: AppSettings, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Carimbos e Assinaturas Favoritos (1 Clique)")
+        self.resize(520, 380)
+        self.settings = settings
+        self.selected_stamp: dict[str, Any] | None = None
+        self._new_color = QColor("#EA580C")
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Selecione um carimbo salvo para aplicar na página ou crie um novo perfil reutilizável (ex.: CRC / AA Santos):"))
+
+        self.list_w = QListWidget()
+        self.list_w.itemDoubleClicked.connect(self._apply_selected)
+        lay.addWidget(self.list_w, 1)
+
+        add_box = QGroupBox("Novo Perfil Favorito")
+        af = QFormLayout(add_box)
+        self.ed_name = QLineEdit()
+        self.ed_name.setPlaceholderText("Ex.: AA SANTOS — CRC/SP")
+        self.ed_text = QLineEdit()
+        self.ed_text.setPlaceholderText("Texto do carimbo (use \\n para 2 linhas)")
+        self.chk_dyn = QCheckBox("Incluir data e autor automaticamente")
+        self.chk_dyn.setChecked(True)
+
+        row_opt = QHBoxLayout()
+        self.btn_col = QPushButton("Cor")
+        self.btn_col.clicked.connect(self._pick_color)
+        self.ed_img = QLineEdit()
+        self.ed_img.setPlaceholderText("Opcional: PNG de assinatura/carimbo")
+        btn_img = QPushButton("Imagem...")
+        btn_img.clicked.connect(self._browse_img)
+        btn_add = QPushButton("+ Salvar Favorito")
+        btn_add.clicked.connect(self._add_profile)
+        for w in (self.btn_col, self.ed_img, btn_img, btn_add):
+            row_opt.addWidget(w)
+
+        af.addRow("Nome:", self.ed_name)
+        af.addRow("Texto:", self.ed_text)
+        af.addRow(self.chk_dyn)
+        af.addRow("Estilo/Img:", row_opt)
+        lay.addWidget(add_box)
+
+        bottom = QHBoxLayout()
+        btn_del = QPushButton("Remover Selecionado")
+        btn_del.clicked.connect(self._remove_selected)
+        btn_use = QPushButton("Aplicar na Página")
+        btn_use.setProperty("class", "PrimaryBtn")
+        btn_use.clicked.connect(self._apply_selected)
+        btn_close = QPushButton("Fechar")
+        btn_close.clicked.connect(self.reject)
+        bottom.addWidget(btn_del)
+        bottom.addStretch()
+        bottom.addWidget(btn_use)
+        bottom.addWidget(btn_close)
+        lay.addLayout(bottom)
+
+        self._reload()
+
+    def _reload(self) -> None:
+        self.list_w.clear()
+        for st in self.settings.get_favorite_stamps():
+            tag = "[Imagem]" if st.get("image_path") else ("[Data+Autor]" if st.get("dynamic") else "[Texto]")
+            it = QListWidgetItem(f"{st.get('name')}  {tag}")
+            it.setData(Qt.ItemDataRole.UserRole, st)
+            self.list_w.addItem(it)
+        if self.list_w.count() > 0:
+            self.list_w.setCurrentRow(0)
+
+    def _pick_color(self) -> None:
+        c = QColorDialog.getColor(self._new_color, self, "Cor do Carimbo")
+        if c.isValid():
+            self._new_color = c
+
+    def _browse_img(self) -> None:
+        fp, _ = QFileDialog.getOpenFileName(self, "Selecionar Imagem PNG/JPG", self.settings.get_last_dir("pdf"), "Imagens (*.png *.jpg *.jpeg *.bmp)")
+        if fp:
+            self.ed_img.setText(fp)
+
+    def _add_profile(self) -> None:
+        name = self.ed_name.text().strip()
+        text = self.ed_text.text().strip().replace("\\n", "\n")
+        img = self.ed_img.text().strip()
+        if not name and not text and not img:
+            return
+        self.settings.add_favorite_stamp(
+            name=name or text.splitlines()[0],
+            text=text or name,
+            color_rgb=(self._new_color.red(), self._new_color.green(), self._new_color.blue()),
+            dynamic=self.chk_dyn.isChecked(),
+            image_path=img,
+        )
+        self.ed_name.clear()
+        self.ed_text.clear()
+        self.ed_img.clear()
+        self._reload()
+
+    def _remove_selected(self) -> None:
+        it = self.list_w.currentItem()
+        if not it:
+            return
+        st = it.data(Qt.ItemDataRole.UserRole)
+        self.settings.remove_favorite_stamp(str(st.get("name") or ""))
+        self._reload()
+
+    def _apply_selected(self) -> None:
+        it = self.list_w.currentItem()
+        if not it:
+            return
+        self.selected_stamp = dict(it.data(Qt.ItemDataRole.UserRole))
+        self.accept()
+
+
 class MergeDialog(QDialog):
     def __init__(self, initial_files: list[str] | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -961,11 +1172,18 @@ class DigitalSignDialog(QDialog):
         self.page_sp.setRange(1, max(1, total_pages))
         self.chk_vis = QCheckBox("Inserir selo visual da assinatura na página")
         self.chk_vis.setChecked(True)
+        self.pos_cb = QComboBox()
+        self.pos_cb.addItem("Canto Inferior Direito", "bottom_right")
+        self.pos_cb.addItem("Canto Inferior Esquerdo", "bottom_left")
+        self.pos_cb.addItem("Canto Superior Direito", "top_right")
+        self.pos_cb.addItem("Canto Superior Esquerdo", "top_left")
+        self.chk_vis.toggled.connect(self.pos_cb.setEnabled)
 
         form.addRow("Motivo:", self.reason_edit)
         form.addRow("Localização:", self.loc_edit)
         form.addRow("Página:", self.page_sp)
         form.addRow(self.chk_vis)
+        form.addRow("Posição do selo:", self.pos_cb)
         lay.addLayout(form)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -1000,6 +1218,7 @@ class DigitalSignDialog(QDialog):
             "location": self.loc_edit.text().strip(),
             "page_index": self.page_sp.value() - 1,
             "visible": self.chk_vis.isChecked(),
+            "stamp_position": str(self.pos_cb.currentData()),
         }
 
 
@@ -1372,11 +1591,15 @@ class PreferencesDialog(QDialog):
         self.chk_auto_update = QCheckBox("Verificar atualizações automaticamente ao iniciar")
         self.chk_auto_update.setChecked(bool(settings.auto_check_updates))
 
+        self.chk_autosave = QCheckBox("Salvar rascunho automático a cada 2 minutos (recuperação em queda de energia)")
+        self.chk_autosave.setChecked(bool(settings.autosave_enabled))
+
         form.addRow("Tema:", self.theme_cb)
         form.addRow("Autor padrão (anotações/carimbos):", self.author_e)
         form.addRow("Unidade de medição:", self.unit_cb)
         form.addRow("DPI padrão do OCR:", self.ocr_dpi)
         form.addRow(self.chk_auto_update)
+        form.addRow(self.chk_autosave)
         lay.addLayout(form)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -1390,6 +1613,7 @@ class PreferencesDialog(QDialog):
         self.settings.unit = self.unit_cb.currentText()
         self.settings.ocr_dpi = self.ocr_dpi.value()
         self.settings.auto_check_updates = self.chk_auto_update.isChecked()
+        self.settings.autosave_enabled = self.chk_autosave.isChecked()
         self.settings.save()
 
 

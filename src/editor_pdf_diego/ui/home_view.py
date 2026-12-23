@@ -236,12 +236,15 @@ class HomeView(QWidget):
         grid.setSpacing(12)
         card_specs = [
             ("Criar PDF", "Imagens, Word, Excel ou PPT", "file_plus", "create_from_files", "#EA580C", "#FFF7ED", "#60A5FA", "#1E3A8A"),
-            ("Converter PDF/A", "Padrão Junta, PJe e ISO 19005", "pdfa", "export_pdfa", "#C2410C", "#FFEDD5", "#93C5FD", "#1E40AF"),
+            ("Central OFX", "PDF para OFX, Excel e Editor", "ofx", "open_ofx", "#C2410C", "#FFEDD5", "#FB923C", "#7C2D12"),
+            ("Converter PDF/A", "Padrão Junta, PJe e ISO 19005", "pdfa", "export_pdfa", "#EA580C", "#FFF7ED", "#93C5FD", "#1E40AF"),
             ("Converter PDF", "Word, Excel, PPT ou Imagens", "convert", "export_word", "#EA580C", "#FFF7ED", "#34D399", "#064E3B"),
             ("Mesclar PDFs", "Combine vários PDFs em um só", "merge", "merge_pdfs", "#F97316", "#FFF7ED", "#818CF8", "#312E81"),
             ("Dividir PDF", "Separe páginas ou intervalos", "split", "split_pdf", "#EA580C", "#FFEDD5", "#A78BFA", "#4C1D95"),
+            ("Dividir por Nome", "Separe holerites/informes por CPF", "split", "smart_split_pdf", "#C2410C", "#FFEDD5", "#C084FC", "#581C87"),
             ("OCR em Português", "Texto pesquisável 100% offline", "ocr", "run_ocr", "#D97706", "#FEF3C7", "#FBBF24", "#78350F"),
             ("Comprimir PDF", "Reduza tamanho com nitidez", "compress", "compress_pdf", "#EA580C", "#FFF7ED", "#22D3EE", "#164E63"),
+            ("Assinar Cert. A1", "Assinatura digital PKCS#12 + selo", "signature", "sign_digital_cert", "#EA580C", "#FFF7ED", "#4ADE80", "#14532D"),
             ("Comparar PDFs", "Destaque alterações entre versões", "compare", "compare_pdfs", "#C2410C", "#FFEDD5", "#FB7185", "#881337"),
             ("Ações em Lote", "Processe múltiplos arquivos", "batch", "batch_center", "#F97316", "#FFF7ED", "#2DD4BF", "#134E4A"),
         ]

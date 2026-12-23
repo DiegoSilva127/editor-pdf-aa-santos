@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 import fitz  # PyMuPDF
 import numpy as np
@@ -530,3 +531,210 @@ def flatten_document(session: PDFDocumentSession) -> int:
                     page.delete_widget(w)
                 page.insert_image(rect, pixmap=pix, overlay=True)
     return session.page_count
+
+
+# ======================================================================
+# DIVISÃO INTELIGENTE RENOMEANDO AUTOMATICAMENTE PELO CONTEÚDO (HOLERITES, INFORMES, GUIAS)
+# ======================================================================
+_CPF_RE = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b")
+_CNPJ_RE = re.compile(r"\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b")
+_DEFAULT_NAME_LABELS = (
+    "nome completo",
+    "nome empresarial",
+    "beneficiário",
+    "beneficiario",
+    "funcionário",
+    "funcionario",
+    "empregado",
+    "colaborador",
+    "razão social",
+    "razao social",
+    "contribuinte",
+    "favorecido",
+    "nome do funcionário",
+    "nome do empregado",
+    "nome",
+)
+_BAD_NAME_WORDS = {
+    "cpf",
+    "cnpj",
+    "cpf/cnpj",
+    "cnpj/cpf",
+    "nome completo",
+    "nome empresarial",
+    "valores em reais",
+    "receita federal",
+    "documento de arrecadação",
+    "pessoa física beneficiária dos rendimentos",
+    "fonte pagadora",
+}
+
+
+def sanitize_filename_stem(raw: str, max_len: int = 80) -> str:
+    """Remove caracteres inválidos no Windows e espaços duplicados para gerar nome de arquivo seguro."""
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", (raw or "").strip())
+    s = re.sub(r"\s{2,}", " ", s).strip(" .-_")
+    if len(s) > max_len:
+        s = s[:max_len].rstrip(" .-_")
+    return s
+
+
+def _extract_name_after_label(text: str, labels: tuple[str, ...]) -> str:
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    for idx, ln in enumerate(lines):
+        low = ln.lower()
+        for lbl in labels:
+            # 1) Mesmo na própria linha: "Funcionário: JOAO DA SILVA" ou "Nome Completo   MARIA SOUZA"
+            m = re.search(rf"\b{re.escape(lbl)}\s*[:\-–]?\s+(.+)$", ln, flags=re.IGNORECASE)
+            if m:
+                cand = m.group(1).strip()
+                # Remove códigos/CPFs colados no fim (ex.: "MICHELE MOLINERO - 000001")
+                cand = re.sub(r"\s*[-–|]\s*\d{3,}.*$", "", cand).strip()
+                cand = _CPF_RE.sub("", cand)
+                cand = _CNPJ_RE.sub("", cand).strip(" -–:|/")
+                if len(cand) >= 4 and cand.lower() not in _BAD_NAME_WORDS and any(c.isalpha() for c in cand):
+                    return cand
+            # 2) Rótulo sozinho na linha e valor na linha logo abaixo (ex.: Informe de Rendimentos)
+            if low.rstrip(":- ") == lbl or low.endswith(lbl):
+                for look in range(idx + 1, min(len(lines), idx + 3)):
+                    nxt = lines[look].strip()
+                    nxt_clean = re.sub(r"\s*[-–|]\s*\d{3,}.*$", "", nxt).strip()
+                    nxt_clean = _CPF_RE.sub("", nxt_clean)
+                    nxt_clean = _CNPJ_RE.sub("", nxt_clean).strip(" -–:|/")
+                    if len(nxt_clean) >= 4 and nxt_clean.lower() not in _BAD_NAME_WORDS and any(c.isalpha() for c in nxt_clean):
+                        return nxt_clean
+    return ""
+
+
+def extract_smart_filename_from_page_text(
+    text: str,
+    naming_mode: str = "auto_name_cpf",  # "auto_name_cpf" | "cpf_cnpj" | "after_label" | "prefix_seq"
+    custom_label: str = "",
+    prefix: str = "Documento",
+    seq_index: int = 1,
+) -> str:
+    """Extrai um nome de arquivo limpo (Nome, CPF/CNPJ ou rótulo personalizado) a partir do texto da página."""
+    if naming_mode == "prefix_seq":
+        stem = sanitize_filename_stem(f"{prefix}_{seq_index:03d}")
+        return stem or f"Documento_{seq_index:03d}"
+
+    cpfs = _CPF_RE.findall(text or "")
+    cnpjs = _CNPJ_RE.findall(text or "")
+    # Em Informes/Holerites o 1º documento às vezes é o CNPJ da empresa e o 2º é o CPF do beneficiário: prioriza CPF quando houver!
+    doc_id = (cpfs[0] if cpfs else (cnpjs[0] if cnpjs else "")).replace("/", "-").replace(".", "")
+
+    if naming_mode == "cpf_cnpj":
+        if doc_id:
+            return sanitize_filename_stem(f"{prefix}_{doc_id}" if prefix.strip() else doc_id)
+        return sanitize_filename_stem(f"{prefix}_{seq_index:03d}") or f"Documento_{seq_index:03d}"
+
+    if naming_mode == "after_label" and custom_label.strip():
+        found = _extract_name_after_label(text, (custom_label.strip().lower(),))
+        if found:
+            return sanitize_filename_stem(f"{prefix}_{found}" if prefix.strip() else found)
+        return sanitize_filename_stem(f"{prefix}_{seq_index:03d}") or f"Documento_{seq_index:03d}"
+
+    # Modo automático: tenta Nome + CPF/CNPJ (ideal para holerites, Informes de Rendimentos e guias)
+    labels = ((custom_label.strip().lower(),) + _DEFAULT_NAME_LABELS) if custom_label.strip() else _DEFAULT_NAME_LABELS
+    name = _extract_name_after_label(text, labels)
+    parts = [p for p in (name, doc_id) if p]
+    if parts:
+        combined = " - ".join(parts)
+        if prefix.strip():
+            combined = f"{prefix.strip()} - {combined}"
+        return sanitize_filename_stem(combined)
+    return sanitize_filename_stem(f"{prefix}_{seq_index:03d}") or f"Documento_{seq_index:03d}"
+
+
+def plan_smart_split(
+    doc: fitz.Document,
+    split_mode: str = "per_n_pages",  # "per_n_pages" | "keyword"
+    pages_per_file: int = 1,
+    keyword: str = "",
+    naming_mode: str = "auto_name_cpf",
+    custom_label: str = "",
+    prefix: str = "",
+) -> list[dict[str, Any]]:
+    """Planeja a divisão do PDF retornando lista de {'pages': [idx...], 'filename': 'Nome.pdf'} sem gravar ainda."""
+    total = len(doc)
+    if total == 0:
+        return []
+
+    chunks: list[list[int]] = []
+    if split_mode == "keyword" and keyword.strip():
+        kw = keyword.strip().lower()
+        cur: list[int] = []
+        for pno in range(total):
+            txt = (doc[pno].get_text("text") or "").lower()
+            if kw in txt and cur:
+                chunks.append(cur)
+                cur = [pno]
+            else:
+                cur.append(pno)
+        if cur:
+            chunks.append(cur)
+    else:
+        step = max(1, int(pages_per_file))
+        for start in range(0, total, step):
+            chunks.append(list(range(start, min(total, start + step))))
+
+    seen_names: dict[str, int] = {}
+    plan: list[dict[str, Any]] = []
+    for idx, p_indices in enumerate(chunks, start=1):
+        combined_text = "\n".join(doc[p].get_text("text") or "" for p in p_indices[:2])
+        stem = extract_smart_filename_from_page_text(
+            combined_text,
+            naming_mode=naming_mode,
+            custom_label=custom_label,
+            prefix=prefix,
+            seq_index=idx,
+        )
+        key = stem.lower()
+        if key in seen_names:
+            seen_names[key] += 1
+            unique_stem = f"{stem}_{seen_names[key]}"
+        else:
+            seen_names[key] = 1
+            unique_stem = stem
+        plan.append({"pages": p_indices, "filename": f"{unique_stem}.pdf"})
+    return plan
+
+
+def split_pdf_smart_rename(
+    session_or_path: PDFDocumentSession | str,
+    output_dir: str,
+    split_mode: str = "per_n_pages",
+    pages_per_file: int = 1,
+    keyword: str = "",
+    naming_mode: str = "auto_name_cpf",
+    custom_label: str = "",
+    prefix: str = "",
+) -> list[str]:
+    """Divide o PDF em vários arquivos já renomeados automaticamente pelo Nome / CPF / CNPJ extraído da página."""
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    own_doc = isinstance(session_or_path, str)
+    doc = fitz.open(session_or_path) if own_doc else session_or_path.doc
+    outputs: list[str] = []
+    try:
+        plan = plan_smart_split(
+            doc,
+            split_mode=split_mode,
+            pages_per_file=pages_per_file,
+            keyword=keyword,
+            naming_mode=naming_mode,
+            custom_label=custom_label,
+            prefix=prefix,
+        )
+        for item in plan:
+            chunk = fitz.open()
+            for pno in item["pages"]:
+                chunk.insert_pdf(doc, from_page=pno, to_page=pno)
+            dest = out_dir / item["filename"]
+            chunk.save(str(dest), garbage=3, deflate=True)
+            chunk.close()
+            outputs.append(str(dest))
+    finally:
+        if own_doc:
+            doc.close()
+    return outputs

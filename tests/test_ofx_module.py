@@ -16,8 +16,10 @@ from editor_pdf_diego.core.ofx import (
     OFXTransaction,
     PDFParseError,
     PDFScannedError,
+    apply_memo_replacement_rules,
     export_statement_to_csv,
     export_statement_to_excel,
+    find_duplicate_transactions,
     import_statement_from_tabular,
     merge_ofx_statements,
     parse_br_amount,
@@ -614,3 +616,23 @@ def test_standardize_ofx_memo_and_merge_multi_month_statements(tmp_path: Path):
     assert reloaded.total_credits == Decimal("1800.00")
     assert reloaded.total_debits == Decimal("550.00")
     assert reloaded.closing_balance == Decimal("2250.00")
+
+
+def test_ofx_duplicate_detection_and_memo_replacement_rules():
+    """Valida detecção de lançamentos duplicados e regras personalizadas De -> Para no módulo OFX."""
+    txs = [
+        OFXTransaction(date=dt.date(2026, 6, 5), amount=Decimal("-250.00"), memo="PAGAMENTO ENERGIA ELÉTRICA"),
+        OFXTransaction(date=dt.date(2026, 6, 5), amount=Decimal("-250.00"), memo="Pagamento Energia Eletrica"),
+        OFXTransaction(date=dt.date(2026, 6, 5), amount=Decimal("250.00"), memo="PAGAMENTO ENERGIA ELETRICA"),  # sinal oposto: não é duplicata
+        OFXTransaction(date=dt.date(2026, 6, 6), amount=Decimal("-250.00"), memo="PAGAMENTO ENERGIA ELETRICA"),  # outra data: não é duplicata
+    ]
+    dup = find_duplicate_transactions(txs)
+    assert dup["duplicate_indices"] == [1]
+    assert dup["groups"] == [[0, 1]]
+
+    rules = [
+        {"find": "PIX TRANSF", "replace": "PIX", "regex": False},
+        {"find": r"\bPAGAMENTO\b", "replace": "PGTO", "regex": True},
+    ]
+    assert apply_memo_replacement_rules("pix transf cliente joao", rules) == "PIX cliente joao"
+    assert apply_memo_replacement_rules("Pagamento Boleto Luz", rules) == "PGTO Boleto Luz"

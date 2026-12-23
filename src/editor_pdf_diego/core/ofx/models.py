@@ -462,3 +462,55 @@ def merge_ofx_statements(statements: list[OFXStatement]) -> OFXStatement:
     )
     merged.assign_unique_fitids(force=True)
     return merged
+
+
+def _normalize_dup_key(text: str) -> str:
+    s = standardize_ofx_memo(text, uppercase=True, strip_accents=True, remove_redundant_prefixes=False)
+    return re.sub(r"[^A-Z0-9]+", " ", s).strip()
+
+
+def find_duplicate_transactions(transactions: list[OFXTransaction]) -> dict[str, Any]:
+    """Identifica lançamentos duplicados (mesma data + mesmo valor + histórico normalizado idêntico)."""
+    buckets: dict[tuple[dt.date, Decimal, str], list[int]] = {}
+    for idx, tx in enumerate(transactions):
+        key = (tx.date, quantize_brl(tx.amount), _normalize_dup_key(tx.memo))
+        buckets.setdefault(key, []).append(idx)
+
+    groups: list[list[int]] = []
+    duplicate_indices: list[int] = []
+    all_involved: list[int] = []
+    for idxs in buckets.values():
+        if len(idxs) >= 2:
+            groups.append(idxs)
+            all_involved.extend(idxs)
+            duplicate_indices.extend(idxs[1:])
+    duplicate_indices.sort()
+    all_involved.sort()
+    return {
+        "groups": groups,
+        "duplicate_indices": duplicate_indices,
+        "all_involved_indices": all_involved,
+    }
+
+
+def apply_memo_replacement_rules(
+    text: str,
+    rules: list[dict[str, Any]],
+) -> str:
+    """Aplica regras personalizadas De -> Para (texto simples ou regex, case-insensitive) sobre o MEMO."""
+    s = str(text or "")
+    for rule in rules:
+        src = str(rule.get("find") or "")
+        dst = str(rule.get("replace") or "")
+        if not src:
+            continue
+        use_regex = bool(rule.get("regex", False))
+        try:
+            if use_regex:
+                s = re.sub(src, dst, s, flags=re.IGNORECASE)
+            else:
+                s = re.sub(re.escape(src), lambda _m, r=dst: r, s, flags=re.IGNORECASE)
+        except re.error:
+            continue
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return sanitize_ofx_memo(s)

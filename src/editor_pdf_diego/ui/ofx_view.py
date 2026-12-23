@@ -12,7 +12,10 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -33,13 +36,16 @@ from PySide6.QtWidgets import (
 )
 
 from editor_pdf_diego import APP_NAME
+from editor_pdf_diego.config import AppSettings
 from editor_pdf_diego.core.ofx import (
     OFXStatement,
     OFXTransaction,
     PDFParseError,
     PDFScannedError,
+    apply_memo_replacement_rules,
     export_statement_to_csv,
     export_statement_to_excel,
+    find_duplicate_transactions,
     import_statement_from_tabular,
     merge_ofx_statements,
     parse_br_amount,
@@ -66,6 +72,85 @@ _CURRENCIES: tuple[str, ...] = ("BRL", "USD", "EUR")
 # ==============================================================================
 # Componentes Reutilizáveis (DropZone, KPIs Compactos, Aviso, Cabeçalho Conta, Tabela Editável)
 # ==============================================================================
+
+
+def _find_ofx_settings(widget: QWidget | None) -> AppSettings | None:
+    cur = widget
+    while cur is not None:
+        st = getattr(cur, "settings", None)
+        if isinstance(st, AppSettings):
+            return st
+        cur = cur.parentWidget()
+    return None
+
+
+class _MemoRulesDialog(QDialog):
+    """Gerenciador de regras personalizadas De -> Para para padronizar históricos (MEMO) do OFX."""
+
+    def __init__(self, rules: list[dict[str, Any]], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Regras de Substituição de Histórico (De → Para)")
+        self.resize(560, 380)
+
+        lay = QVBoxLayout(self)
+        info = QLabel(
+            "Configure substituições reutilizáveis (ex.: 'PIX TRANSF' → 'PIX' ou 'PAGAMENTO BOLETO' → 'PGTO BOLETO'). "
+            "As regras ficam salvas automaticamente para os próximos extratos."
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+
+        self.tbl = QTableWidget(0, 3)
+        self.tbl.setHorizontalHeaderLabels(["Substituir (De)", "Por (Para)", "Regex"])
+        self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.tbl.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        lay.addWidget(self.tbl, 1)
+
+        btn_row = QHBoxLayout()
+        btn_add = QPushButton("+ Nova Regra")
+        btn_add.clicked.connect(lambda: self._add_row("", "", False))
+        btn_del = QPushButton("Remover Selecionada")
+        btn_del.clicked.connect(self._remove_row)
+        btn_row.addWidget(btn_add)
+        btn_row.addWidget(btn_del)
+        btn_row.addStretch()
+        lay.addLayout(btn_row)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText("Salvar e Aplicar na Tabela")
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+        for r in rules:
+            self._add_row(str(r.get("find") or ""), str(r.get("replace") or ""), bool(r.get("regex", False)))
+        if self.tbl.rowCount() == 0:
+            self._add_row("PIX TRANSF", "PIX", False)
+
+    def _add_row(self, src: str, dst: str, is_regex: bool) -> None:
+        r = self.tbl.rowCount()
+        self.tbl.insertRow(r)
+        self.tbl.setItem(r, 0, QTableWidgetItem(src))
+        self.tbl.setItem(r, 1, QTableWidgetItem(dst))
+        chk = QCheckBox()
+        chk.setChecked(is_regex)
+        self.tbl.setCellWidget(r, 2, chk)
+
+    def _remove_row(self) -> None:
+        r = self.tbl.currentRow()
+        if r >= 0:
+            self.tbl.removeRow(r)
+
+    def get_rules(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for r in range(self.tbl.rowCount()):
+            src = self.tbl.item(r, 0).text().strip() if self.tbl.item(r, 0) else ""
+            dst = self.tbl.item(r, 1).text().strip() if self.tbl.item(r, 1) else ""
+            chk = self.tbl.cellWidget(r, 2)
+            if src:
+                out.append({"find": src, "replace": dst, "regex": bool(isinstance(chk, QCheckBox) and chk.isChecked())})
+        return out
 
 
 class _OFXDropZone(QFrame):
@@ -153,12 +238,16 @@ class _OFXDropZone(QFrame):
         self.lbl_sub.setStyleSheet(f"color: {sub_col}; background: transparent; border: none;")
 
     def open_file_dialog(self) -> None:
+        st = _find_ofx_settings(self)
+        start_dir = st.get_last_dir("ofx") if st else ""
         if self._multi:
-            paths, _ = QFileDialog.getOpenFileNames(self, "Selecionar Arquivos", "", self._dialog_filter)
+            paths, _ = QFileDialog.getOpenFileNames(self, "Selecionar Arquivos", start_dir, self._dialog_filter)
         else:
-            fp, _ = QFileDialog.getOpenFileName(self, "Selecionar Arquivo", "", self._dialog_filter)
+            fp, _ = QFileDialog.getOpenFileName(self, "Selecionar Arquivo", start_dir, self._dialog_filter)
             paths = [fp] if fp else []
         if paths:
+            if st:
+                st.remember_dir(paths[0], "ofx")
             self.files_dropped.emit(paths)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -955,6 +1044,65 @@ class _EditableOfxTable(QTableWidget):
                 visible += 1
         return (visible, total)
 
+    def apply_replacement_rules(self, rules: list[dict[str, Any]]) -> int:
+        """Aplica regras De -> Para em todos os históricos (MEMO) da tabela e retorna quantas linhas foram alteradas."""
+        if not rules:
+            return 0
+        changed = 0
+        self._updating = True
+        try:
+            for r in range(self.rowCount()):
+                it = self.item(r, 1)
+                if it is None:
+                    continue
+                old_txt = it.text()
+                new_txt = apply_memo_replacement_rules(old_txt, rules)
+                if new_txt != old_txt:
+                    it.setText(new_txt)
+                    it.setToolTip(new_txt)
+                    changed += 1
+        finally:
+            self._updating = False
+        if changed:
+            self.data_changed.emit()
+        return changed
+
+    def highlight_duplicates(self) -> list[int]:
+        """Destaca visualmente linhas duplicadas (mesma data, valor e histórico) e retorna os índices excedentes."""
+        txs, _ = self.extract_transactions(strict=False)
+        info = find_duplicate_transactions(txs)
+        dup_set = set(info["duplicate_indices"])
+        inv_set = set(info["all_involved_indices"])
+        dup_bg = QBrush(QColor("#78350F" if self._theme == "dark" else "#FEF3C7"))
+        clear_bg = QBrush()
+
+        self._updating = True
+        try:
+            for r in range(self.rowCount()):
+                is_dup = r in dup_set
+                is_inv = r in inv_set
+                for c in (0, 1, 3, 4):
+                    it = self.item(r, c)
+                    if it is not None:
+                        it.setBackground(dup_bg if is_inv else clear_bg)
+                        if is_dup:
+                            it.setToolTip("Possível lançamento duplicado (mesma data, valor e histórico)")
+        finally:
+            self._updating = False
+        return list(info["duplicate_indices"])
+
+    def remove_duplicate_rows(self) -> int:
+        """Remove lançamentos duplicados mantendo a 1ª ocorrência de cada grupo."""
+        dup_rows = self.highlight_duplicates()
+        if not dup_rows:
+            return 0
+        for r in sorted(dup_rows, reverse=True):
+            self.removeRow(r)
+        # Limpa destaque das linhas restantes
+        self.highlight_duplicates()
+        self.data_changed.emit()
+        return len(dup_rows)
+
     def set_fitids(self, fitids: list[str]) -> None:
         self._updating = True
         try:
@@ -1186,7 +1334,14 @@ class _PdfToOfxTab(QWidget):
             "MAIÚSCULAS + remover prefixos repetitivos (PIX/PAGTO)",
             lambda: self.table.standardize_all_memos(uppercase=True, strip_accents=True, remove_redundant_prefixes=True),
         )
+        memo_menu.addSeparator()
+        memo_menu.addAction("Regras De → Para...", self._open_memo_rules_dialog)
         self.btn_clean_memo.setMenu(memo_menu)
+
+        self.btn_dups = QPushButton("Duplicidades")
+        self.btn_dups.setToolTip("Detectar e remover lançamentos duplicados (mesma data, valor e histórico)")
+        self.btn_dups.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_dups.clicked.connect(self._check_and_remove_duplicates)
 
         self.ed_filter = QLineEdit()
         self.ed_filter.setPlaceholderText("Filtrar lançamentos...")
@@ -1233,6 +1388,7 @@ class _PdfToOfxTab(QWidget):
             self.btn_invert,
             self.btn_regen_fitid,
             self.btn_clean_memo,
+            self.btn_dups,
             self.btn_toggle_meta,
         ):
             edit_tb.addWidget(b)
@@ -1575,15 +1731,32 @@ class _PdfToOfxTab(QWidget):
             QMessageBox.warning(self, APP_NAME, "Carregue ao menos 2 extratos válidos para unificar em 1 OFX.")
             return
         merged = merge_ofx_statements([st for _, st in valid])
-        first_src = Path(valid[0][0])
-        default_name = str(
-            first_src.with_name(
-                f"consolidado_{merged.bank_id}_{merged.effective_dt_start.strftime('%Y-%m')}_a_{merged.effective_dt_end.strftime('%Y-%m')}.ofx"
+        dups_info = find_duplicate_transactions(merged.transactions)
+        dup_idxs = dups_info["duplicate_indices"]
+        if dup_idxs:
+            resp = QMessageBox.question(
+                self,
+                APP_NAME,
+                f"Foram encontrados {len(dup_idxs)} possível(is) lançamento(s) duplicado(s) entre os extratos unificados "
+                f"(mesma data, valor e histórico).\n\nDeseja remover automaticamente as duplicatas mantendo a 1ª ocorrência?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
+            if resp == QMessageBox.StandardButton.Yes:
+                dup_set = set(dup_idxs)
+                merged.transactions = [t for i, t in enumerate(merged.transactions) if i not in dup_set]
+                merged.assign_unique_fitids(force=True)
+        first_src = Path(valid[0][0])
+        st = _find_ofx_settings(self)
+        base_dir = Path(st.get_last_dir("ofx")) if (st and st.get_last_dir("ofx")) else first_src.parent
+        default_name = str(
+            base_dir
+            / f"consolidado_{merged.bank_id}_{merged.effective_dt_start.strftime('%Y-%m')}_a_{merged.effective_dt_end.strftime('%Y-%m')}.ofx"
         )
         out_path, _ = QFileDialog.getSaveFileName(self, "Salvar OFX Consolidado (Unificado)", default_name, "Arquivo OFX (*.ofx)")
         if not out_path:
             return
+        if st:
+            st.remember_dir(out_path, "ofx")
         if not out_path.lower().endswith(".ofx"):
             out_path += ".ofx"
         try:
@@ -1630,16 +1803,20 @@ class _PdfToOfxTab(QWidget):
             )
             return
 
-        # 2) Sugere nome limpo e pasta gravável (fallback para Documentos se pasta de origem não for gravável)
+        # 2) Sugere nome limpo e pasta gravável (lembrando última pasta OFX usada)
+        st = _find_ofx_settings(self)
         if stmt.source_file:
             src = Path(stmt.source_file)
             default_out = str(src.with_suffix(".ofx"))
         else:
-            default_out = str(Path.home() / "Documents" / f"extrato_{stmt.bank_id}_{stmt.effective_dt_start.strftime('%Y-%m')}.ofx")
+            last_dir = Path(st.get_last_dir("ofx")) if (st and st.get_last_dir("ofx")) else (Path.home() / "Documents")
+            default_out = str(last_dir / f"extrato_{stmt.bank_id}_{stmt.effective_dt_start.strftime('%Y-%m')}.ofx")
 
         out_path, _ = QFileDialog.getSaveFileName(self, "Baixar Arquivo OFX", default_out, "Arquivo OFX (*.ofx)")
         if not out_path:
             return
+        if st:
+            st.remember_dir(out_path, "ofx")
         if not out_path.lower().endswith(".ofx"):
             out_path += ".ofx"
 
@@ -1694,6 +1871,37 @@ class _PdfToOfxTab(QWidget):
         if errors:
             msg += "\n\nErros ao gravar:\n" + "\n".join(errors)
         QMessageBox.information(self, APP_NAME, msg)
+
+    def _open_memo_rules_dialog(self) -> None:
+        st = _find_ofx_settings(self)
+        cur_rules = list(st.ofx_memo_rules) if st else []
+        dlg = _MemoRulesDialog(cur_rules, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            new_rules = dlg.get_rules()
+            if st is not None:
+                st.ofx_memo_rules = new_rules
+                st.save()
+            changed = self.table.apply_replacement_rules(new_rules)
+            self.warning_banner.show_message(
+                f"Regras De → Para aplicadas ({changed} lançamento(s) atualizado(s)).",
+                severity="warning" if changed == 0 else "info",
+            )
+
+    def _check_and_remove_duplicates(self) -> None:
+        dups = self.table.highlight_duplicates()
+        if not dups:
+            QMessageBox.information(self, APP_NAME, "Nenhum lançamento duplicado foi encontrado na tabela atual.")
+            return
+        resp = QMessageBox.question(
+            self,
+            APP_NAME,
+            f"Foram destacados {len(dups)} possível(is) lançamento(s) duplicado(s) (mesma data, valor e histórico).\n\n"
+            f"Deseja remover as duplicatas mantendo apenas a 1ª ocorrência de cada lançamento?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if resp == QMessageBox.StandardButton.Yes:
+            removed = self.table.remove_duplicate_rows()
+            self.warning_banner.show_message(f"{removed} lançamento(s) duplicado(s) removido(s).", severity="info")
 
     def refresh_theme(self, theme_name: str) -> None:
         self._theme = theme_name
@@ -2467,7 +2675,13 @@ class _EditOfxTab(QWidget):
             "MAIÚSCULAS + remover prefixos repetitivos (PIX/PAGTO)",
             lambda: self.table.standardize_all_memos(uppercase=True, strip_accents=True, remove_redundant_prefixes=True),
         )
+        ed_memo_menu.addSeparator()
+        ed_memo_menu.addAction("Regras De → Para...", self._open_memo_rules_dialog)
         self.btn_clean_memo.setMenu(ed_memo_menu)
+
+        self.btn_dups = QPushButton("Duplicidades")
+        self.btn_dups.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_dups.clicked.connect(self._check_and_remove_duplicates)
 
         self.ed_filter = QLineEdit()
         self.ed_filter.setPlaceholderText("Filtrar lançamentos...")
@@ -2482,7 +2696,7 @@ class _EditOfxTab(QWidget):
         self.btn_save_ofx.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_save_ofx.clicked.connect(self._save_ofx_dialog)
 
-        for b in (self.btn_add_row, self.btn_del_rows, self.btn_invert, self.btn_regen_fitid, self.btn_clean_memo):
+        for b in (self.btn_add_row, self.btn_del_rows, self.btn_invert, self.btn_regen_fitid, self.btn_clean_memo, self.btn_dups):
             tb.addWidget(b)
         tb.addWidget(self.ed_filter)
         tb.addStretch(1)
@@ -2561,6 +2775,36 @@ class _EditOfxTab(QWidget):
 
     def _on_filter_changed(self, text: str) -> None:
         self.table.apply_filter(text)
+
+    def _open_memo_rules_dialog(self) -> None:
+        st = _find_ofx_settings(self)
+        cur_rules = list(st.ofx_memo_rules) if st else []
+        dlg = _MemoRulesDialog(cur_rules, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            new_rules = dlg.get_rules()
+            if st is not None:
+                st.ofx_memo_rules = new_rules
+                st.save()
+            changed = self.table.apply_replacement_rules(new_rules)
+            self.warning_banner.show_message(
+                f"Regras De → Para aplicadas ({changed} lançamento(s) atualizado(s)).",
+                severity="warning" if changed == 0 else "info",
+            )
+
+    def _check_and_remove_duplicates(self) -> None:
+        dups = self.table.highlight_duplicates()
+        if not dups:
+            QMessageBox.information(self, APP_NAME, "Nenhum lançamento duplicado foi encontrado na tabela atual.")
+            return
+        resp = QMessageBox.question(
+            self,
+            APP_NAME,
+            f"Foram destacados {len(dups)} possível(is) lançamento(s) duplicado(s).\n\nDeseja removê-los mantendo a 1ª ocorrência?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if resp == QMessageBox.StandardButton.Yes:
+            removed = self.table.remove_duplicate_rows()
+            self.warning_banner.show_message(f"{removed} lançamento(s) duplicado(s) removido(s).", severity="info")
 
     def build_statement(self, force_fitids: bool = False) -> OFXStatement:
         txs, _ = self.table.extract_transactions(strict=False)
@@ -2648,9 +2892,15 @@ class _EditOfxTab(QWidget):
 class OFXWorkspaceWidget(QWidget):
     """Tela principal do módulo OFX com as 5 ferramentas organizadas e máximo espaço para dados."""
 
-    def __init__(self, theme_name: str = "light", parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        theme_name: str = "light",
+        settings: AppSettings | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._theme = theme_name
+        self.settings = settings
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 8)

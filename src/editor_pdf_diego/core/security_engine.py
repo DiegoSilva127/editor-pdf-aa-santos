@@ -436,6 +436,27 @@ def generate_self_signed_pkcs12(
     return str(out)
 
 
+def compute_signature_box(
+    page_w: float,
+    page_h: float,
+    position: str = "bottom_right",  # "bottom_right" | "bottom_left" | "top_right" | "top_left"
+    width: float = 210.0,
+    height: float = 68.0,
+    margin: float = 28.0,
+) -> tuple[float, float, float, float]:
+    """Calcula a caixa do selo visual de assinatura em coordenadas PDF (origem base-esquerda)."""
+    w = min(width, max(80.0, page_w - 2 * margin))
+    h = min(height, max(40.0, page_h - 2 * margin))
+    if position == "bottom_left":
+        return (margin, margin, margin + w, margin + h)
+    if position == "top_right":
+        return (max(margin, page_w - margin - w), max(margin, page_h - margin - h), page_w - margin, page_h - margin)
+    if position == "top_left":
+        return (margin, max(margin, page_h - margin - h), margin + w, page_h - margin)
+    # bottom_right padrão
+    return (max(margin, page_w - margin - w), margin, page_w - margin, margin + h)
+
+
 def sign_pdf_pkcs12(
     input_pdf: str,
     output_pdf: str,
@@ -447,6 +468,7 @@ def sign_pdf_pkcs12(
     visible: bool = True,
     page_index: int = 0,
     box_pdf: tuple[float, float, float, float] | None = None,
+    stamp_position: str = "bottom_right",
 ) -> str:
     """Assina criptograficamente um PDF com certificado PKCS#12 (.pfx/.p12) usando pyHanko."""
     from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
@@ -462,16 +484,19 @@ def sign_pdf_pkcs12(
 
     # Garante nome de campo único se o PDF já tiver assinaturas
     existing_count = 0
+    page_w, page_h = 595.0, 842.0
     try:
         d = fitz.open(input_pdf)
-        page_h = d[min(page_index, max(0, len(d) - 1))].rect.height if len(d) else 842.0
+        if len(d):
+            pg_ref = d[min(page_index, len(d) - 1)]
+            page_w, page_h = float(pg_ref.rect.width), float(pg_ref.rect.height)
         for pg in d:
             for w in pg.widgets() or []:
                 if w.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE:
                     existing_count += 1
         d.close()
     except Exception:
-        page_h = 842.0
+        pass
 
     sig_field_name = f"{field_name}_{existing_count + 1}" if existing_count > 0 else field_name
     Path(output_pdf).parent.mkdir(parents=True, exist_ok=True)
@@ -491,7 +516,7 @@ def sign_pdf_pkcs12(
                 x0, y0, x1, y1 = box_pdf
                 pdf_box = (x0, max(10.0, page_h - y1), x1, max(30.0, page_h - y0))
             else:
-                pdf_box = (360.0, 40.0, 560.0, 105.0)
+                pdf_box = compute_signature_box(page_w, page_h, position=stamp_position)
 
             sig_spec = fields.SigFieldSpec(
                 sig_field_name=sig_field_name,

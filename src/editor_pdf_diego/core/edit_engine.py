@@ -1261,15 +1261,18 @@ def _can_merge_vertical_segments(
         col_right_limit = float(prev["right_sibling_x0"]) - 6.0
 
     if col_right_limit is not None:
-        avail_w = max(10.0, col_right_limit - pb[0])
-        fill_ratio = (pb[2] - pb[0]) / avail_w
-        first_word = cand_txt.split()[0] if cand_txt.split() else ""
-        est_first_w = len(first_word) * max_fs * 0.52
-        remaining = (col_right_limit - 4.0) - pb[2]
-        if fill_ratio < 0.48:
-            return False
-        if fill_ratio < 0.72 and remaining > max(est_first_w + 10.0, avail_w * 0.24):
-            return False
+        # Continuação evidente de frase (linha seguinte começa com letra minúscula) nunca é um par Rótulo+Valor
+        is_sentence_continuation = bool(cand_txt) and cand_txt[0].islower() and not prev_txt.endswith((".", "!", "?", ":"))
+        if not is_sentence_continuation:
+            avail_w = max(10.0, col_right_limit - pb[0])
+            fill_ratio = (pb[2] - pb[0]) / avail_w
+            first_word = cand_txt.split()[0] if cand_txt.split() else ""
+            est_first_w = len(first_word) * max_fs * 0.52
+            remaining = (col_right_limit - 4.0) - pb[2]
+            if fill_ratio < 0.48:
+                return False
+            if fill_ratio < 0.72 and remaining > max(est_first_w + 10.0, avail_w * 0.24):
+                return False
 
     return True
 
@@ -1482,6 +1485,7 @@ def edit_text_block(
     use_embedded_font: bool = False,
     bg_fill: tuple[float, float, float] | str | None = "auto",
     cell_rect: tuple[float, float, float, float] | None = None,
+    exact_box: bool = False,
 ) -> None:
     session.push_undo_state()
     page = session.doc[page_index]
@@ -1526,12 +1530,17 @@ def edit_text_block(
             or abs(base.x1 - old_r.x1) > 0.5
             or abs(base.y1 - old_r.y1) > 0.5
         )
-        # Se o bloco foi movido livremente para outro ponto da página, não trava nas bordas da célula antiga!
-        place_cell = None if moved else eff_cell
-        is_single_line = ("\n" not in new_text.strip()) and (base.height <= font_size * 1.85)
+        # Se o bloco foi movido/redimensionado livremente, não trava nas bordas da célula antiga!
+        place_cell = None if (moved or exact_box) else eff_cell
+        is_single_line = (not exact_box) and ("\n" not in new_text.strip()) and (base.height <= font_size * 1.85)
         eff_lh = 1.05 if is_single_line else line_height
 
-        if align == "right":
+        if exact_box:
+            tx0 = max(1.0, base.x0)
+            tx1 = min(page.rect.width - 1.0, max(tx0 + 16.0, base.x1))
+            ty0 = max(1.0, base.y0)
+            ty1 = min(page.rect.height - 1.0, max(base.y1, ty0 + font_size * 1.45))
+        elif align == "right":
             tx1 = min(page.rect.width - 1.5, base.x1 + 1.0)
             if place_cell is not None and place_cell[0] < base.x0:
                 tx0 = max(2.0, min(base.x0, place_cell[0] + 2.5))
@@ -1539,6 +1548,8 @@ def edit_text_block(
                 tx0 = max(2.0, min(base.x0 - 1.5, tx1 - max(base.width + 6.0, 140.0 if is_single_line else base.width + 6.0)))
             else:
                 tx0 = max(4.0, min(base.x0, tx1 - max(140.0, base.width * 2.5)))
+            ty0 = max(0.0, base.y0 + (0.35 if is_single_line else -0.5))
+            ty1 = max(base.y1 + (2.5 if is_single_line else 4.0), ty0 + font_size * (1.45 if is_single_line else 1.6))
         elif align == "center":
             if place_cell is not None and (place_cell[2] - place_cell[0]) >= base.width + 4.0:
                 tx0 = max(2.0, place_cell[0] + 2.5)
@@ -1548,15 +1559,17 @@ def edit_text_block(
                 mid = (base.x0 + base.x1) / 2.0
                 tx0 = max(2.0, mid - half)
                 tx1 = min(page.rect.width - 2.0, mid + half)
+            ty0 = max(0.0, base.y0 + (0.35 if is_single_line else -0.5))
+            ty1 = max(base.y1 + (2.5 if is_single_line else 4.0), ty0 + font_size * (1.45 if is_single_line else 1.6))
         else:
             tx0 = max(0.0, base.x0 - (1.0 if is_single_line else 0.0))
             if place_cell is not None and place_cell[2] > base.x1:
                 tx1 = min(page.rect.width - 2.0, max(base.x1 + 2.0, place_cell[2] - 2.5))
             else:
                 tx1 = min(page.rect.width - 2.0, max(base.x1 + 3.0, base.x0 + 60.0))
+            ty0 = max(0.0, base.y0 + (0.35 if is_single_line else -0.5))
+            ty1 = max(base.y1 + (2.5 if is_single_line else 4.0), ty0 + font_size * (1.45 if is_single_line else 1.6))
 
-        ty0 = max(0.0, base.y0 + (0.35 if is_single_line else -0.5))
-        ty1 = max(base.y1 + (2.5 if is_single_line else 4.0), ty0 + font_size * (1.45 if is_single_line else 1.6))
         if place_cell is not None and is_single_line:
             ty1 = min(max(ty1, place_cell[3] - 0.3), ty0 + max(font_size * 1.65, place_cell[3] - ty0 + 2.0))
 
@@ -1614,6 +1627,49 @@ def move_text_block(
     )
 
 
+def resize_text_block(
+    session: PDFDocumentSession,
+    page_index: int,
+    block: EditableTextBlock,
+    new_rect: tuple[float, float, float, float],
+    scale_font: bool = False,
+) -> float:
+    """Redimensiona uma caixa de texto no PDF (reflow automático de linhas ou escala proporcional da fonte com Shift)."""
+    readable_text, was_recovered = recover_block_text_if_garbled(session, page_index, block, dpi=300)
+    new_font_size = float(block.font_size)
+    if scale_font:
+        orig_w = max(8.0, block.rect[2] - block.rect[0])
+        orig_h = max(8.0, block.rect[3] - block.rect[1])
+        new_w = max(16.0, new_rect[2] - new_rect[0])
+        new_h = max(10.0, new_rect[3] - new_rect[1])
+        ratio = ((new_w / orig_w) * (new_h / orig_h)) ** 0.5
+        new_font_size = round(max(4.0, min(144.0, block.font_size * ratio)), 1)
+
+    edit_text_block(
+        session,
+        page_index,
+        old_rect=block.rect,
+        new_text=readable_text,
+        new_rect=new_rect,
+        font_family=block.font_name,
+        font_size=new_font_size,
+        color_rgb=block.color_rgb,
+        align=block.align,
+        bold=block.bold,
+        italic=block.italic,
+        serif=block.serif,
+        monospace=block.monospace,
+        line_height=block.line_height,
+        first_line_indent=block.first_line_indent,
+        source_font_xref=block.font_xref,
+        raw_font_name=block.raw_font_name,
+        use_embedded_font=not was_recovered,
+        cell_rect=block.cell_rect,
+        exact_box=True,
+    )
+    return new_font_size
+
+
 def delete_text_block(
     session: PDFDocumentSession,
     page_index: int,
@@ -1627,6 +1683,144 @@ def delete_text_block(
         new_text="",
         cell_rect=block.cell_rect,
     )
+
+
+def _erase_blocks_transparent(page: fitz.Page, blocks: list[EditableTextBlock]) -> None:
+    """Apaga uma lista de blocos vetorialmente sem danificar bordas nem fundos."""
+    for blk in blocks:
+        old_r = fitz.Rect(blk.rect)
+        erase_r = fitz.Rect(old_r.x0 - 0.6, old_r.y0 - 0.35, old_r.x1 + 0.6, old_r.y1 + 0.35)
+        if blk.cell_rect is not None:
+            cx0, cy0, cx1, cy1 = blk.cell_rect
+            erase_r = fitz.Rect(
+                max(cx0 + 0.4, erase_r.x0) if old_r.x0 >= cx0 else erase_r.x0,
+                max(cy0 + 0.3, erase_r.y0) if old_r.y0 >= cy0 else erase_r.y0,
+                min(cx1 - 0.4, erase_r.x1) if old_r.x1 <= cx1 else erase_r.x1,
+                min(cy1 - 0.3, erase_r.y1) if old_r.y1 <= cy1 else erase_r.y1,
+            )
+        eff_bg: tuple[float, float, float] | bool = (
+            sample_background_color(page, old_r) if _needs_opaque_bg_fill(page, old_r) else False
+        )
+        page.add_redact_annot(erase_r, fill=eff_bg)
+    page.apply_redactions(
+        images=fitz.PDF_REDACT_IMAGE_NONE,
+        graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+    )
+
+
+def _reinsert_block_at(
+    page: fitz.Page,
+    blk: EditableTextBlock,
+    new_rect: tuple[float, float, float, float],
+    readable_text: str,
+    was_recovered: bool,
+) -> None:
+    base = fitz.Rect(new_rect)
+    is_single = ("\n" not in readable_text.strip()) and (base.height <= blk.font_size * 1.85)
+    eff_lh = 1.05 if is_single else blk.line_height
+    tx0 = max(1.0, base.x0 - (0.5 if is_single and blk.align == "left" else 0.0))
+    tx1 = min(page.rect.width - 1.0, max(tx0 + 18.0, base.x1 + (2.5 if is_single else 3.0)))
+    ty0 = max(1.0, base.y0 + (0.35 if is_single else -0.5))
+    ty1 = min(page.rect.height - 1.0, max(base.y1 + 3.0, ty0 + blk.font_size * 1.5))
+    _insert_rich_text(
+        page,
+        fitz.Rect(tx0, ty0, tx1, ty1),
+        readable_text,
+        font_family=blk.font_name,
+        font_size=blk.font_size,
+        color_rgb=blk.color_rgb,
+        align=blk.align,
+        bold=blk.bold,
+        italic=blk.italic,
+        line_height=eff_lh,
+        first_line_indent=blk.first_line_indent,
+        serif=blk.serif,
+        monospace=blk.monospace,
+        embedded_font_xref=blk.font_xref,
+        raw_font_name=blk.raw_font_name,
+        allow_embedded_font=not was_recovered,
+    )
+
+
+def move_text_blocks_batch(
+    session: PDFDocumentSession,
+    page_index: int,
+    blocks: list[EditableTextBlock],
+    dx: float,
+    dy: float,
+) -> int:
+    """Move vários blocos de texto selecionados juntos em um único passo desfazível (Ctrl+Z)."""
+    if not blocks:
+        return 0
+    prepared = [(b, *recover_block_text_if_garbled(session, page_index, b, dpi=300)) for b in blocks]
+    session.push_undo_state()
+    page = session.doc[page_index]
+    _erase_blocks_transparent(page, blocks)
+    for blk, txt, rec in prepared:
+        if not txt.strip():
+            continue
+        x0, y0, x1, y1 = blk.rect
+        bw, bh = x1 - x0, y1 - y0
+        nx0 = max(2.0, min(page.rect.width - bw - 2.0, x0 + dx))
+        ny0 = max(2.0, min(page.rect.height - bh - 2.0, y0 + dy))
+        _reinsert_block_at(page, blk, (nx0, ny0, nx0 + bw, ny0 + bh), txt, rec)
+    return len(blocks)
+
+
+def delete_text_blocks_batch(
+    session: PDFDocumentSession,
+    page_index: int,
+    blocks: list[EditableTextBlock],
+) -> int:
+    """Exclui vários blocos de texto selecionados em um único passo (Ctrl+Z), preservando bordas."""
+    if not blocks:
+        return 0
+    session.push_undo_state()
+    page = session.doc[page_index]
+    _erase_blocks_transparent(page, blocks)
+    return len(blocks)
+
+
+def align_text_blocks(
+    session: PDFDocumentSession,
+    page_index: int,
+    blocks: list[EditableTextBlock],
+    mode: str = "left",  # "left" | "right" | "top" | "bottom" | "hcenter" | "vcenter"
+) -> int:
+    """Alinha múltiplos blocos selecionados entre si (esquerda, direita, topo, base ou centro) em 1 passo de Undo."""
+    if len(blocks) < 2:
+        return 0
+    prepared = [(b, *recover_block_text_if_garbled(session, page_index, b, dpi=300)) for b in blocks]
+    target_left = min(b.rect[0] for b in blocks)
+    target_right = max(b.rect[2] for b in blocks)
+    target_top = min(b.rect[1] for b in blocks)
+    target_bottom = max(b.rect[3] for b in blocks)
+    target_cx = (target_left + target_right) / 2.0
+    target_cy = (target_top + target_bottom) / 2.0
+
+    session.push_undo_state()
+    page = session.doc[page_index]
+    _erase_blocks_transparent(page, blocks)
+    for blk, txt, rec in prepared:
+        if not txt.strip():
+            continue
+        x0, y0, x1, y1 = blk.rect
+        bw, bh = x1 - x0, y1 - y0
+        nx0, ny0 = x0, y0
+        if mode == "left":
+            nx0 = target_left
+        elif mode == "right":
+            nx0 = max(2.0, target_right - bw)
+        elif mode == "hcenter":
+            nx0 = max(2.0, min(page.rect.width - bw - 2.0, target_cx - bw / 2.0))
+        elif mode == "top":
+            ny0 = target_top
+        elif mode == "bottom":
+            ny0 = max(2.0, target_bottom - bh)
+        elif mode == "vcenter":
+            ny0 = max(2.0, min(page.rect.height - bh - 2.0, target_cy - bh / 2.0))
+        _reinsert_block_at(page, blk, (nx0, ny0, nx0 + bw, ny0 + bh), txt, rec)
+    return len(blocks)
 
 
 def duplicate_text_block(

@@ -36,11 +36,12 @@ def test_main_window_full_ui_smoke(qtbot, sample_pdf: Path):
     assert "#EA580C" in light_qss and "#FFFFFF" in light_qss
     assert "#2563EB" in dark_qss and "#EA580C" not in dark_qss
 
-    # Interface clean ao iniciar: painéis laterais ocultos e 9 Ferramentas Rápidas com ícones (incluindo PDF/A)
+    # Interface clean ao iniciar: painéis laterais ocultos e 12 Ferramentas Rápidas com ícones (incluindo PDF/A e Central OFX)
     assert win.left_dock.isVisible() is False
     assert win.right_dock.isVisible() is False
-    assert len(win.home_view._tool_cards) == 9
-    assert any(c.action_id == "export_pdfa" for c in win.home_view._tool_cards)
+    assert len(win.home_view._tool_cards) == 12
+    card_actions = {c.action_id for c in win.home_view._tool_cards}
+    assert {"export_pdfa", "open_ofx", "smart_split_pdf", "sign_digital_cert"}.issubset(card_actions)
     for card in win.home_view._tool_cards:
         pm = card.icon_badge.pixmap()
         assert pm is not None and not pm.isNull()
@@ -498,6 +499,220 @@ def test_v105_canvas_snap_empty_click_shortcuts_images_pdfa_and_ofx(qtbot, sampl
     merged_parsed = parse_ofx_file(saved_m)
     assert merged_parsed.count == 4
     assert len({t.fitid for t in merged_parsed.transactions}) == 4
+
+    win.close()
+
+
+def test_canvas_text_box_direct_resize_and_inline_resize(qtbot, tmp_path: Path):
+    """Valida redimensionamento de caixa de texto direto nas alças do canvas (reflow + Shift fonte) e dentro do editor inline."""
+    import fitz as _fitz
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    pdf_path = tmp_path / "resize_box_demo.pdf"
+    doc = _fitz.open()
+    pg = doc.new_page(width=595, height=842)
+    pg.insert_text(
+        (50, 120),
+        "Observacao longa de teste para validar quebra automatica ao redimensionar caixa",
+        fontsize=11.0,
+        fontname="helv",
+    )
+    doc.save(str(pdf_path))
+    doc.close()
+
+    win = MainWindow()
+    qtbot.addWidget(win)
+    win.show()
+    win.open_pdf_path(str(pdf_path))
+    win.set_active_tool("edit_text")
+
+    canvas = win.current_doc_tab().canvas
+    page_info = canvas._page_layouts[0]
+    blocks = canvas._text_block_cache.get(0, [])
+    assert len(blocks) == 1
+    blk = blocks[0]
+    orig_w = blk.rect[2] - blk.rect[0]
+    orig_h = blk.rect[3] - blk.rect[1]
+    assert orig_w > 280.0
+
+    # 1) Passa o mouse sobre o quadrado azul -> exibe alças de redimensionamento
+    sr = canvas._pdf_rect_to_scene(page_info, blk.rect)
+    hover_view = QPointF(canvas.mapFromScene(sr.center()))
+    canvas.mouseMoveEvent(
+        QMouseEvent(
+            QEvent.Type.MouseMove,
+            hover_view,
+            hover_view,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+    assert canvas._hovered_block is not None
+    assert len(canvas._hover_handle_items) >= 3
+
+    # 2) Arrasta a alça direita/canto inferior direito (br) para esquerda (-180px) -> estreita a caixa e refaz quebra de linha
+    br_view = QPointF(canvas.mapFromScene(sr.bottomRight()))
+    br_narrow = QPointF(br_view.x() - 180.0, br_view.y() + 28.0)
+    canvas.mousePressEvent(
+        QMouseEvent(QEvent.Type.MouseButtonPress, br_view, br_view, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    )
+    assert canvas._resizing_block_state is not None
+    canvas.mouseMoveEvent(
+        QMouseEvent(QEvent.Type.MouseMove, br_narrow, br_narrow, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    )
+    canvas.mouseReleaseEvent(
+        QMouseEvent(QEvent.Type.MouseButtonRelease, br_narrow, br_narrow, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    )
+
+    blocks_after = canvas._text_block_cache.get(0, [])
+    assert len(blocks_after) == 1
+    nb = blocks_after[0]
+    assert (nb.rect[2] - nb.rect[0]) < orig_w - 80.0
+    assert (nb.rect[3] - nb.rect[1]) > orig_h * 1.5
+
+    # 3) Arrasta canto inferior direito segurando Shift -> escala proporcionalmente caixa + tamanho da fonte
+    page_info = canvas._page_layouts[0]
+    sr2 = canvas._pdf_rect_to_scene(page_info, nb.rect)
+    br2_view = QPointF(canvas.mapFromScene(sr2.bottomRight()))
+    br2_big = QPointF(br2_view.x() + 90.0, br2_view.y() + 40.0)
+    canvas.mousePressEvent(
+        QMouseEvent(QEvent.Type.MouseButtonPress, br2_view, br2_view, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier)
+    )
+    canvas.mouseMoveEvent(
+        QMouseEvent(QEvent.Type.MouseMove, br2_big, br2_big, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier)
+    )
+    canvas.mouseReleaseEvent(
+        QMouseEvent(QEvent.Type.MouseButtonRelease, br2_big, br2_big, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.ShiftModifier)
+    )
+    blocks_scaled = canvas._text_block_cache.get(0, [])
+    assert len(blocks_scaled) == 1
+    assert blocks_scaled[0].font_size > nb.font_size + 1.5
+
+    # 4) Redimensionamento ao vivo dentro do editor inline aberto
+    win._on_text_block_clicked(0, blocks_scaled[0])
+    assert canvas.has_active_inline_editor() is True
+    w_before = canvas._inline_context[2][2] - canvas._inline_context[2][0]
+    canvas._inline_widget.resized_by_view_delta.emit(100.0, 24.0)
+    w_after = canvas._inline_context[2][2] - canvas._inline_context[2][0]
+    assert w_after > w_before + 40.0
+    assert canvas._inline_widget.get_payload()["box_resized"] is True
+    canvas.commit_inline_text_edit()
+    assert canvas.has_active_inline_editor() is False
+
+    win.close()
+
+
+def test_v106_context_menu_ctrl_v_multiselect_zoom_slider_thumbs_and_ofx_dups(qtbot, sample_pdf: Path, tmp_path: Path, monkeypatch):
+    """Valida todas as melhorias da v1.0.6 na interface real."""
+    monkeypatch.setenv("EDITOR_PDF_AA_SANTOS_DATA_DIR", str(tmp_path / "ui_appdata"))
+    import datetime as _dt
+    from decimal import Decimal as _Dec
+    from PIL import Image as _Image
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QApplication
+    from editor_pdf_diego.core.ofx import OFXStatement, OFXTransaction
+    from editor_pdf_diego.ui.dialogs import FavoriteStampsDialog, SmartSplitDialog
+
+    win = MainWindow()
+    qtbot.addWidget(win)
+    win.show()
+    win.open_pdf_path(str(sample_pdf))
+    win.set_active_tool("edit_text")
+
+    tab = win.current_doc_tab()
+    canvas = tab.canvas
+    page_info = canvas._page_layouts[0]
+    blocks = canvas._text_block_cache.get(0, [])
+    assert len(blocks) >= 2
+
+    # 1) Menu de botão direito sobre bloco de texto e área vazia
+    blk_sr = canvas._pdf_rect_to_scene(page_info, blocks[0].rect)
+    menu_blk = canvas.build_context_menu(blk_sr.center())
+    assert menu_blk is not None
+    blk_labels = [a.text() for a in menu_blk.actions()]
+    assert "Editar texto" in blk_labels and "Duplicar bloco" in blk_labels and "Excluir bloco" in blk_labels
+
+    empty_scene = page_info.scene_rect.bottomRight() - (blk_sr.bottomRight() - blk_sr.topLeft()) * 0.1
+    menu_empty = canvas.build_context_menu(
+        canvas._pdf_rect_to_scene(page_info, (480.0, 740.0, 500.0, 760.0)).center()
+    )
+    assert menu_empty is not None
+    empty_labels = [a.text() for a in menu_empty.actions()]
+    assert "Colar imagem ou texto (Ctrl+V)" in empty_labels
+    assert "Aplicar carimbo favorito" in empty_labels
+
+    # 2) Seleção múltipla (Ctrl+Clique simulado) + Alinhar selecionados
+    canvas._toggle_block_in_selection(0, blocks[0])
+    canvas._toggle_block_in_selection(0, blocks[1])
+    assert len(canvas.get_selected_blocks(0)) == 2
+    menu_multi = canvas.build_context_menu(blk_sr.center())
+    assert menu_multi is not None
+    assert any("Alinhar selecionados" in a.text() for a in menu_multi.actions())
+    win._on_text_blocks_align_requested(0, canvas.get_selected_blocks(0), "left")
+    win.dispatch_action("undo")
+
+    # 3) Colar imagem e texto direto na página via Ctrl+V
+    cb = QApplication.clipboard()
+    qimg = QImage(80, 40, QImage.Format.Format_ARGB32)
+    qimg.fill(QColor("#EA580C"))
+    cb.setImage(qimg)
+    imgs_before = len(canvas._image_rects_cache.get(0, []))
+    assert win._paste_clipboard_to_current_page() is True
+    assert len(canvas._image_rects_cache.get(0, [])) == imgs_before + 1
+
+    cb.setText("Texto Colado Via CtrlV")
+    assert win._paste_clipboard_to_current_page() is True
+    assert "Texto Colado Via CtrlV" in win.current_session().extract_page_text(0)
+
+    # 4) Slider de Zoom no rodapé sincronizado com canvas + atalho zoom_100
+    win.zoom_slider.setValue(150)
+    assert abs(canvas.zoom - 1.5) <= 0.02
+    assert win.lbl_zoom_status.text() == "150%"
+    win.dispatch_action("zoom_100")
+    assert win.zoom_slider.value() == 100
+
+    # 5) Arrastar arquivo de imagem externo nas miniaturas insere nova página na posição exata
+    extra_png = tmp_path / "pagina_extra.png"
+    _Image.new("RGB", (200, 260), (250, 250, 250)).save(str(extra_png))
+    pages_before = win.current_session().page_count
+    win.left_sidebar.external_files_dropped.emit([str(extra_png)], 1)
+    assert win.current_session().page_count == pages_before + 1
+
+    # 6) Auto-save grava rascunho para aba modificada e limpa ao fechar
+    assert win.run_autosave_now() >= 1
+    win._clear_tab_autosave(tab)
+
+    # 7) Diálogos de Divisão Inteligente e Carimbos Favoritos
+    ss_dlg = SmartSplitDialog(win.current_session(), parent=win)
+    qtbot.addWidget(ss_dlg)
+    assert ss_dlg.preview_table.rowCount() == win.current_session().page_count
+
+    fav_dlg = FavoriteStampsDialog(win.settings, parent=win)
+    qtbot.addWidget(fav_dlg)
+    assert fav_dlg.list_w.count() >= 4
+
+    # 8) OFX UI: detector de duplicidades + remoção 1-clique + regras De->Para
+    win.dispatch_action("open_ofx")
+    ofx_w = win.doc_tabs.currentWidget()
+    stmt = OFXStatement(
+        bank_id="341",
+        bank_name="Itaú",
+        acct_id="12345-6",
+        transactions=[
+            OFXTransaction(date=_dt.date(2026, 6, 1), amount=_Dec("-100.00"), memo="PIX TRANSF ENERGIA"),
+            OFXTransaction(date=_dt.date(2026, 6, 1), amount=_Dec("-100.00"), memo="pix transf energia"),
+            OFXTransaction(date=_dt.date(2026, 6, 2), amount=_Dec("500.00"), memo="PIX TRANSF CLIENTE"),
+        ],
+    )
+    ofx_w.open_in_editor(stmt)
+    ed_tab = ofx_w.tab_edit_ofx
+    assert ed_tab.table.highlight_duplicates() == [1]
+    assert ed_tab.table.remove_duplicate_rows() == 1
+    assert ed_tab.table.rowCount() == 2
+    assert ed_tab.table.apply_replacement_rules([{"find": "PIX TRANSF", "replace": "PIX", "regex": False}]) == 2
+    assert ed_tab.table.item(0, 1).text() == "PIX ENERGIA"
 
     win.close()
 

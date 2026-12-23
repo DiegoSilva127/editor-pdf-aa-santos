@@ -29,13 +29,87 @@ def get_data_dir() -> Path:
     for cand in candidates:
         try:
             cand.mkdir(parents=True, exist_ok=True)
-            for sub in ("stamps", "signatures", "certs", "temp"):
+            for sub in ("stamps", "signatures", "certs", "temp", "autosave"):
                 (cand / sub).mkdir(parents=True, exist_ok=True)
             base = cand
             break
         except OSError:
             continue
     return base
+
+
+def get_autosave_dir() -> Path:
+    d = get_data_dir() / "autosave"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def write_autosave_draft(
+    draft_id: str,
+    pdf_bytes: bytes,
+    original_path: str,
+    display_name: str,
+) -> Path:
+    """Grava rascunho temporário atômico para recuperação automática em caso de fechamento inesperado."""
+    safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in draft_id) or "draft"
+    ad = get_autosave_dir()
+    pdf_path = ad / f"{safe_id}.pdf"
+    meta_path = ad / f"{safe_id}.json"
+    tmp_pdf = ad / f"{safe_id}.pdf.tmp"
+    tmp_pdf.write_bytes(pdf_bytes)
+    tmp_pdf.replace(pdf_path)
+    meta = {
+        "draft_id": safe_id,
+        "pdf_path": str(pdf_path),
+        "original_path": original_path or "",
+        "display_name": display_name or "Documento.pdf",
+        "saved_at": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+    }
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return pdf_path
+
+
+def list_autosave_drafts() -> list[dict[str, Any]]:
+    """Lista todos os rascunhos de auto-save pendentes para recuperação."""
+    ad = get_autosave_dir()
+    drafts: list[dict[str, Any]] = []
+    for meta_path in sorted(ad.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            pdf_p = Path(str(data.get("pdf_path") or ""))
+            if pdf_p.exists() and pdf_p.stat().st_size > 100:
+                drafts.append(data)
+        except Exception:
+            continue
+    return drafts
+
+
+def remove_autosave_draft(draft_id: str) -> None:
+    safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in draft_id) or "draft"
+    ad = get_autosave_dir()
+    for ext in (".pdf", ".json", ".pdf.tmp"):
+        try:
+            (ad / f"{safe_id}{ext}").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def clear_all_autosave_drafts() -> None:
+    ad = get_autosave_dir()
+    for p in list(ad.glob("*")):
+        try:
+            if p.is_file():
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+DEFAULT_FAVORITE_STAMPS: list[dict[str, Any]] = [
+    {"name": "AA SANTOS — CONFERIDO", "text": "AA SANTOS\nCONFERIDO", "color_rgb": [234, 88, 12], "dynamic": True, "image_path": ""},
+    {"name": "PAGO", "text": "PAGO", "color_rgb": [22, 163, 74], "dynamic": True, "image_path": ""},
+    {"name": "APROVADO", "text": "APROVADO", "color_rgb": [29, 78, 216], "dynamic": True, "image_path": ""},
+    {"name": "CÓPIA FIEL", "text": "CÓPIA FIEL", "color_rgb": [100, 116, 139], "dynamic": False, "image_path": ""},
+]
 
 
 @dataclass
@@ -61,9 +135,15 @@ class AppSettings:
     show_right_panel: bool = True
     recent_files: list[dict[str, Any]] = field(default_factory=list)
     default_output_dir: str = ""
+    last_pdf_dir: str = ""
+    last_ofx_dir: str = ""
+    autosave_enabled: bool = True
+    autosave_interval_sec: int = 120
     auto_check_updates: bool = True
     skipped_update_version: str = ""
     github_repo: str = ""
+    ofx_memo_rules: list[dict[str, Any]] = field(default_factory=list)
+    favorite_stamps: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def load(cls) -> "AppSettings":
@@ -122,6 +202,60 @@ class AppSettings:
             self.recent_files = [r for r in self.recent_files if r.get("starred")]
         else:
             self.recent_files = []
+        self.save()
+
+    def get_last_dir(self, kind: str = "pdf") -> str:
+        raw = self.last_ofx_dir if kind == "ofx" else self.last_pdf_dir
+        if raw and Path(raw).is_dir():
+            return raw
+        return ""
+
+    def remember_dir(self, path: str, kind: str = "pdf") -> None:
+        if not path:
+            return
+        p = Path(path)
+        folder = str(p if p.is_dir() else p.parent)
+        if not folder or not Path(folder).is_dir():
+            return
+        if kind == "ofx":
+            if self.last_ofx_dir != folder:
+                self.last_ofx_dir = folder
+                self.save()
+        else:
+            if self.last_pdf_dir != folder:
+                self.last_pdf_dir = folder
+                self.save()
+
+    def get_favorite_stamps(self) -> list[dict[str, Any]]:
+        if not self.favorite_stamps:
+            self.favorite_stamps = [dict(item) for item in DEFAULT_FAVORITE_STAMPS]
+        return list(self.favorite_stamps)
+
+    def add_favorite_stamp(
+        self,
+        name: str,
+        text: str = "",
+        color_rgb: tuple[int, int, int] = (234, 88, 12),
+        dynamic: bool = True,
+        image_path: str = "",
+    ) -> dict[str, Any]:
+        stamps = self.get_favorite_stamps()
+        entry = {
+            "name": name.strip() or text.strip() or "CARIMBO",
+            "text": text.strip() or name.strip() or "CARIMBO",
+            "color_rgb": [int(color_rgb[0]), int(color_rgb[1]), int(color_rgb[2])],
+            "dynamic": bool(dynamic),
+            "image_path": image_path.strip(),
+        }
+        stamps = [s for s in stamps if s.get("name", "").lower() != entry["name"].lower()]
+        stamps.insert(0, entry)
+        self.favorite_stamps = stamps[:30]
+        self.save()
+        return entry
+
+    def remove_favorite_stamp(self, name: str) -> None:
+        stamps = self.get_favorite_stamps()
+        self.favorite_stamps = [s for s in stamps if s.get("name", "").lower() != name.strip().lower()]
         self.save()
 
 

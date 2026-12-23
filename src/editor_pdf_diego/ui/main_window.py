@@ -25,7 +25,9 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
+    QSlider,
     QSpinBox,
     QStackedWidget,
     QTabWidget,
@@ -35,7 +37,14 @@ from PySide6.QtWidgets import (
 )
 
 from editor_pdf_diego import APP_NAME, APP_VERSION, GITHUB_REPO_FULL
-from editor_pdf_diego.config import AppSettings, PAGE_SIZES_PT
+from editor_pdf_diego.config import (
+    AppSettings,
+    PAGE_SIZES_PT,
+    clear_all_autosave_drafts,
+    list_autosave_drafts,
+    remove_autosave_draft,
+    write_autosave_draft,
+)
 from editor_pdf_diego.core import (
     annot_engine,
     convert_engine,
@@ -64,6 +73,7 @@ from editor_pdf_diego.ui.dialogs import (
     DigitalSignDialog,
     DocumentPropertiesDialog,
     EncryptDialog,
+    FavoriteStampsDialog,
     HeaderFooterDialog,
     MergeDialog,
     OcrDialog,
@@ -72,6 +82,7 @@ from editor_pdf_diego.ui.dialogs import (
     SearchReplaceDialog,
     SignaturePadDialog,
     SmartRedactDialog,
+    SmartSplitDialog,
     SplitDialog,
     TextBlockEditorDialog,
     WatermarkDialog,
@@ -373,6 +384,7 @@ class MainWindow(QMainWindow):
         self.left_sidebar = LeftSidebarWidget(theme_name=self.settings.theme)
         self.left_sidebar.page_selected.connect(self._go_to_page)
         self.left_sidebar.pages_reordered.connect(self._reorder_pages)
+        self.left_sidebar.external_files_dropped.connect(self._on_thumbs_external_files_dropped)
         self.left_sidebar.document_mutated.connect(self._refresh_current_document)
         self.left_sidebar.add_attachment_requested.connect(self._add_doc_attachment)
         self.left_sidebar.extract_attachment_requested.connect(self._extract_doc_attachment)
@@ -408,7 +420,14 @@ class MainWindow(QMainWindow):
             if Path(fp).exists():
                 self.open_pdf_path(fp)
 
-        # 9) Verificação automática de atualizações no GitHub Releases em segundo plano
+        # 9) Auto-Save periódico (2 min) + recuperação de rascunhos em caso de queda inesperada
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.timeout.connect(self.run_autosave_now)
+        self._configure_autosave_timer()
+        if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen" and not os.environ.get("PYTEST_CURRENT_TEST"):
+            QTimer.singleShot(600, self._check_autosave_recovery)
+
+        # 10) Verificação automática de atualizações em segundo plano
         if (
             not skip_update_check
             and self.settings.auto_check_updates
@@ -465,11 +484,27 @@ class MainWindow(QMainWindow):
         self.lbl_status_msg = QLabel("")
         sb.addPermanentWidget(self.lbl_status_msg, 1)
 
+        # Barra deslizante suave de Zoom no rodapé (25% – 400%)
+        self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
+        self.zoom_slider.setRange(25, 400)
+        self.zoom_slider.setValue(100)
+        self.zoom_slider.setFixedWidth(115)
+        self.zoom_slider.setToolTip("Ajustar Zoom (25% a 400% • Ctrl+0 Ajustar Largura • Ctrl+1 100%)")
+        self.zoom_slider.valueChanged.connect(self._on_zoom_slider_changed)
+
+        self.lbl_zoom_status = QLabel("100%")
+        self.lbl_zoom_status.setFixedWidth(42)
+        self.lbl_zoom_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_zoom_status.setToolTip("Zoom atual (clique duplo ou Ctrl+1 para 100%)")
+
+        sb.addPermanentWidget(self.zoom_slider)
+        sb.addPermanentWidget(self.lbl_zoom_status)
+
         self.btn_toggle_right = self._make_status_icon_btn("sliders", "Propriedades", checkable=True)
         self.btn_toggle_right.clicked.connect(self._toggle_right_dock)
         sb.addPermanentWidget(self.btn_toggle_right)
 
-        self._pdf_status_widgets = [self.btn_toggle_left, *nav_widgets, self.btn_toggle_right]
+        self._pdf_status_widgets = [self.btn_toggle_left, *nav_widgets, self.zoom_slider, self.lbl_zoom_status, self.btn_toggle_right]
 
     def _toggle_left_dock(self) -> None:
         if self.current_doc_tab() is None:
@@ -529,7 +564,9 @@ class MainWindow(QMainWindow):
             ("Ctrl+=", "zoom_in"),
             ("Ctrl++", "zoom_in"),
             ("Ctrl+-", "zoom_out"),
-            ("Ctrl+0", "zoom_100"),
+            ("Ctrl+0", "fit_width"),
+            ("Ctrl+1", "zoom_100"),
+            ("Ctrl+V", "paste_clipboard"),
             ("F11", "fullscreen"),
             ("Escape", "escape_mode"),
             ("Ctrl+W", "close_current_tab"),
@@ -629,15 +666,21 @@ class MainWindow(QMainWindow):
     def _attach_tab_signals(self, tab: DocumentTabWidget) -> None:
         c = tab.canvas
         c.page_changed.connect(self._on_canvas_page_changed)
-        c.zoom_changed.connect(self.ribbon.set_zoom_display)
+        c.zoom_changed.connect(self._on_canvas_zoom_changed)
         c.region_selected.connect(self._on_canvas_region)
         c.line_drawn.connect(self._on_canvas_line)
         c.point_clicked.connect(self._on_canvas_point)
         c.ink_finished.connect(self._on_canvas_ink)
         c.text_block_clicked.connect(self._on_text_block_clicked)
         c.text_block_moved.connect(self._on_text_block_moved)
+        c.text_block_resized.connect(self._on_text_block_resized)
         c.text_block_deleted.connect(self._on_text_block_deleted)
         c.text_block_duplicated.connect(self._on_text_block_duplicated)
+        c.text_blocks_moved_batch.connect(self._on_text_blocks_moved_batch)
+        c.text_blocks_deleted_batch.connect(self._on_text_blocks_deleted_batch)
+        c.text_blocks_align_requested.connect(self._on_text_blocks_align_requested)
+        c.canvas_context_action.connect(self._on_canvas_context_action)
+        c.favorite_stamps_provider = self.settings.get_favorite_stamps
         c.image_moved_or_resized.connect(self._on_image_moved_or_resized)
         c.image_deleted.connect(self._on_image_deleted)
         c.inline_text_committed.connect(self._on_inline_text_committed)
@@ -679,7 +722,7 @@ class MainWindow(QMainWindow):
                 self._refresh_sidebars_and_status()
                 return w
 
-        ofx_w = OFXWorkspaceWidget(theme_name=self.settings.theme)
+        ofx_w = OFXWorkspaceWidget(theme_name=self.settings.theme, settings=self.settings)
         col = get_icon_color(self.settings.theme)
         idx = self.doc_tabs.addTab(ofx_w, get_icon("ofx", col, 16), "OFX")
         self.doc_tabs.setCurrentIndex(idx)
@@ -764,6 +807,7 @@ class MainWindow(QMainWindow):
                     self.doc_tabs.setCurrentIndex(index)
                     if not self._save_current(save_as=False):
                         return
+            self._clear_tab_autosave(w)
             w.session.close()
         self.doc_tabs.removeTab(index)
         self._refresh_sidebars_and_status()
@@ -772,7 +816,7 @@ class MainWindow(QMainWindow):
         tab = self.current_doc_tab()
         if tab:
             tab.set_active_tool(self._active_tool)
-            self.ribbon.set_zoom_display(int(round(tab.canvas.zoom * 100)))
+            self._on_canvas_zoom_changed(int(round(tab.canvas.zoom * 100)))
         self._refresh_sidebars_and_status()
 
     def _refresh_sidebars_and_status(self) -> None:
@@ -860,7 +904,7 @@ class MainWindow(QMainWindow):
                 tab.toggle_grid_mode(False)
             tab.set_active_tool(tool_id)
         if tool_id == "edit_text":
-            self._set_status("Modo Editar: clique em campo azul/vazio para digitar, arraste para mover (Alt+Setas 1pt • Shift trava eixo • Alt desliga ímã) ou clique em imagens/assinaturas.")
+            self._set_status("Modo Editar: clique para editar, arraste para mover, puxe as alças para redimensionar (Shift no canto escala fonte • Alt desliga ímã) ou clique em imagens.")
         else:
             self._set_status("")
 
@@ -886,15 +930,23 @@ class MainWindow(QMainWindow):
             dlg = PreferencesDialog(self.settings, self)
             if dlg.exec() == QDialog.DialogCode.Accepted:
                 dlg.apply_settings()
+                self._configure_autosave_timer()
                 self.apply_theme(self.settings.theme)
         elif action_id == "toggle_theme":
             self.apply_theme("light" if self.settings.theme == "dark" else "dark")
         elif action_id == "open_file":
             fps, _ = QFileDialog.getOpenFileNames(
-                self, "Abrir PDF ou Documento", "", "PDF e Documentos (*.pdf *.png *.jpg *.jpeg *.docx *.xlsx *.pptx *.txt *.html)"
+                self,
+                "Abrir PDF ou Documento",
+                self.settings.get_last_dir("pdf"),
+                "PDF e Documentos (*.pdf *.png *.jpg *.jpeg *.docx *.xlsx *.pptx *.txt *.html)",
             )
+            if fps:
+                self.settings.remember_dir(fps[0], "pdf")
             for fp in fps:
                 self.open_pdf_path(fp)
+        elif action_id == "paste_clipboard":
+            self._paste_clipboard_to_current_page()
         elif action_id == "new_blank":
             self._create_blank_pdf()
         elif action_id == "create_from_files":
@@ -1010,6 +1062,8 @@ class MainWindow(QMainWindow):
             self._run_bates_dialog()
         elif action_id == "stamp_tool":
             self._handle_stamp_action()
+        elif action_id == "favorite_stamps":
+            self._favorite_stamps_dialog()
         elif action_id == "signature_pad":
             self._handle_signature_pad()
         elif action_id == "comments_summary":
@@ -1032,6 +1086,8 @@ class MainWindow(QMainWindow):
             self._extract_pages_dialog()
         elif action_id == "split_pdf":
             self._split_pdf_dialog()
+        elif action_id == "smart_split_pdf":
+            self._smart_split_pdf_dialog()
         elif action_id == "merge_pdfs":
             self._merge_pdfs_dialog()
         elif action_id == "replace_pages":
@@ -1146,6 +1202,30 @@ class MainWindow(QMainWindow):
             f"Campo movido livremente preservando fonte ({blk.font_name}, {blk.font_size:.1f}pt) — Ctrl+Z desfaz."
         )
 
+    def _on_text_block_resized(
+        self,
+        page_index: int,
+        blk: edit_engine.EditableTextBlock,
+        new_rect: tuple[float, float, float, float],
+        scale_font: bool,
+    ) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        _, sess = req
+        new_fs = edit_engine.resize_text_block(sess, page_index, blk, new_rect, scale_font=scale_font)
+        self._refresh_current_document()
+        nw = new_rect[2] - new_rect[0]
+        nh = new_rect[3] - new_rect[1]
+        if scale_font:
+            self._set_status(
+                f"Caixa redimensionada com escala proporcional ({nw:.0f}×{nh:.0f}pt • {blk.font_name}, {new_fs:.1f}pt) — Ctrl+Z desfaz."
+            )
+        else:
+            self._set_status(
+                f"Caixa de texto redimensionada ({nw:.0f}×{nh:.0f}pt • {blk.font_name}, {new_fs:.1f}pt) — Ctrl+Z desfaz."
+            )
+
     def _on_text_block_deleted(
         self,
         page_index: int,
@@ -1201,6 +1281,123 @@ class MainWindow(QMainWindow):
         edit_engine.duplicate_text_block(sess, page_index, fake_blk, dx=0.0, dy=dy, text_override=txt)
         self._refresh_current_document()
         self._set_status("Bloco duplicado mantendo fonte e estilo originais (arraste para reposicionar).")
+
+    def _on_text_blocks_moved_batch(
+        self,
+        page_index: int,
+        blocks: list[edit_engine.EditableTextBlock],
+        dx: float,
+        dy: float,
+    ) -> None:
+        req = self._require_session()
+        if not req or not blocks:
+            return
+        n = edit_engine.move_text_blocks_batch(req[1], page_index, blocks, dx, dy)
+        self._refresh_current_document()
+        self._set_status(f"{n} bloco(s) movido(s) em conjunto (Ctrl+Z desfaz).")
+
+    def _on_text_blocks_deleted_batch(
+        self,
+        page_index: int,
+        blocks: list[edit_engine.EditableTextBlock],
+    ) -> None:
+        req = self._require_session()
+        if not req or not blocks:
+            return
+        n = edit_engine.delete_text_blocks_batch(req[1], page_index, blocks)
+        self._refresh_current_document()
+        self._set_status(f"{n} bloco(s) excluído(s) preservando bordas (Ctrl+Z desfaz).")
+
+    def _on_text_blocks_align_requested(
+        self,
+        page_index: int,
+        blocks: list[edit_engine.EditableTextBlock],
+        mode: str,
+    ) -> None:
+        req = self._require_session()
+        if not req or len(blocks) < 2:
+            return
+        n = edit_engine.align_text_blocks(req[1], page_index, blocks, mode=mode)
+        self._refresh_current_document()
+        self._set_status(f"{n} bloco(s) alinhado(s) ({mode}) — Ctrl+Z desfaz.")
+
+    def _on_canvas_context_action(self, action_id: str, ctx: dict[str, Any]) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        tab, sess = req
+        pno = int(ctx.get("page", tab.canvas.current_page))
+
+        if action_id == "copy_text":
+            txt = str(ctx.get("text") or "")
+            if txt:
+                QApplication.clipboard().setText(txt)
+                self._set_status(f"Texto copiado ({len(txt)} caracteres).")
+        elif action_id == "edit_block":
+            blk = ctx.get("block")
+            if blk is not None:
+                self.set_active_tool("edit_text")
+                self._on_text_block_clicked(pno, blk)
+        elif action_id == "duplicate_block":
+            blk = ctx.get("block")
+            if blk is not None:
+                gap_y = max(11.0, blk.font_size * 1.05)
+                dy = (blk.rect[3] - blk.rect[1]) + gap_y
+                edit_engine.duplicate_text_block(sess, pno, blk, dx=0.0, dy=dy)
+                self._refresh_current_document()
+                self._set_status("Bloco duplicado (Ctrl+Z desfaz).")
+        elif action_id == "insert_text_at":
+            pt = ctx.get("pt")
+            if pt is not None:
+                self.set_active_tool("edit_text")
+                self._on_canvas_point(pno, pt)
+        elif action_id == "paste_at":
+            self._paste_clipboard_to_current_page(pt_override=(pno, ctx.get("pt")))
+        elif action_id == "place_favorite_stamp":
+            st = ctx.get("stamp")
+            pt = ctx.get("pt")
+            if isinstance(st, dict) and pt is not None:
+                self._apply_favorite_stamp_at(pno, pt, st)
+        elif action_id == "replace_image":
+            xref = int(ctx.get("xref", 0))
+            fp, _ = QFileDialog.getOpenFileName(
+                self, "Substituir Imagem", self.settings.get_last_dir("pdf"), "Imagens (*.png *.jpg *.jpeg *.bmp *.webp)"
+            )
+            if fp and xref > 0:
+                self.settings.remember_dir(fp, "pdf")
+                edit_engine.replace_image(sess, pno, xref, fp)
+                self._refresh_current_document()
+                self._set_status("Imagem substituída com sucesso (Ctrl+Z desfaz).")
+        elif action_id == "extract_image":
+            xref = int(ctx.get("xref", 0))
+            out, _ = QFileDialog.getSaveFileName(
+                self, "Extrair Imagem", str(Path(self.settings.get_last_dir("pdf") or ".") / f"imagem_p{pno + 1}.png"), "PNG (*.png);;JPEG (*.jpg)"
+            )
+            if out and xref > 0:
+                self.settings.remember_dir(out, "pdf")
+                edit_engine.extract_image(sess, xref, out)
+                self._set_status(f"Imagem extraída em {out}")
+        elif action_id == "rotate_image":
+            xref = int(ctx.get("xref", 0))
+            if xref > 0:
+                edit_engine.transform_image(sess, pno, xref, rotate_deg=90)
+                self._refresh_current_document()
+                self._set_status("Imagem girada 90° (Ctrl+Z desfaz).")
+        elif action_id == "rotate_page_90":
+            page_engine.rotate_pages(sess, [pno], 90)
+            self._refresh_current_document()
+            self._set_status(f"Página {pno + 1} girada 90°.")
+        elif action_id == "insert_blank_after":
+            page_engine.insert_blank_page(sess, at_index=pno + 1)
+            self._refresh_current_document()
+            self._set_status(f"Página em branco inserida após a página {pno + 1}.")
+        elif action_id == "extract_this_page":
+            default_out = str(Path(self.settings.get_last_dir("pdf") or ".") / f"{Path(sess.display_name).stem}_pag_{pno + 1}.pdf")
+            out, _ = QFileDialog.getSaveFileName(self, "Extrair Página", default_out, "PDF (*.pdf)")
+            if out:
+                self.settings.remember_dir(out, "pdf")
+                page_engine.extract_pages(sess, [pno], out)
+                self._set_status(f"Página {pno + 1} extraída em {out}")
 
     def _on_image_moved_or_resized(
         self,
@@ -1364,6 +1561,7 @@ class MainWindow(QMainWindow):
                 raw_font_name=payload.get("raw_font_name", ""),
                 use_embedded_font=payload.get("use_embedded_font", False),
                 cell_rect=payload.get("cell_rect"),
+                exact_box=bool(payload.get("box_resized", False)),
             )
             self._refresh_current_document()
             self._set_status(f"Texto atualizado preservando fonte ({payload['font_family']}, {payload['font_size']:.1f}pt).")
@@ -1717,12 +1915,16 @@ class MainWindow(QMainWindow):
         _, sess = req
         target = sess.file_path
         if save_as or not target:
-            target, _ = QFileDialog.getSaveFileName(self, "Salvar PDF", sess.display_name, "Arquivos PDF (*.pdf)")
+            last_dir = self.settings.get_last_dir("pdf")
+            suggested = str(Path(last_dir) / sess.display_name) if last_dir else sess.display_name
+            target, _ = QFileDialog.getSaveFileName(self, "Salvar PDF", suggested, "Arquivos PDF (*.pdf)")
             if not target:
                 return False
         try:
             saved = sess.save(target)
+            self.settings.remember_dir(saved, "pdf")
             self.settings.add_recent_file(saved, pages=sess.page_count)
+            self._clear_tab_autosave(req[0])
             self.home_view.refresh_recent()
             self._refresh_sidebars_and_status()
             self._set_status(f"Documento salvo sem marca d'água em: {saved}")
@@ -1730,6 +1932,249 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Erro ao Salvar", str(exc))
             return False
+
+    def _on_canvas_zoom_changed(self, zoom_percent: int) -> None:
+        self.ribbon.set_zoom_display(zoom_percent)
+        if hasattr(self, "zoom_slider"):
+            clamped = max(self.zoom_slider.minimum(), min(self.zoom_slider.maximum(), int(zoom_percent)))
+            self.zoom_slider.blockSignals(True)
+            self.zoom_slider.setValue(clamped)
+            self.zoom_slider.blockSignals(False)
+        if hasattr(self, "lbl_zoom_status"):
+            self.lbl_zoom_status.setText(f"{zoom_percent}%")
+
+    def _on_zoom_slider_changed(self, value: int) -> None:
+        tab = self.current_doc_tab()
+        if not tab:
+            return
+        tab.canvas.set_zoom(max(0.25, min(4.0, value / 100.0)))
+
+    def _on_thumbs_external_files_dropped(self, paths: list[str], insert_at: int) -> None:
+        req = self._require_session()
+        if not req or not paths:
+            return
+        _, sess = req
+        added = 0
+        pos = max(0, min(sess.page_count, insert_at))
+        try:
+            for fp in paths:
+                ext = Path(fp).suffix.lower()
+                if ext == ".pdf":
+                    n = page_engine.insert_pages_from_pdf(sess, fp, at_index=pos + added)
+                    added += n
+                else:
+                    n = page_engine.insert_pages_from_images(sess, [fp], at_index=pos + added)
+                    added += n
+            if added:
+                self.settings.remember_dir(paths[0], "pdf")
+                self._refresh_current_document()
+                self._set_status(f"{added} página(s) inserida(s) via arrastar-e-soltar na posição {pos + 1} (Ctrl+Z desfaz).")
+        except Exception as exc:
+            QMessageBox.warning(self, "Inserir Páginas", f"Não foi possível inserir os arquivos soltos:\n{exc}")
+
+    def _paste_clipboard_to_current_page(self, pt_override: tuple[int, tuple[float, float] | None] | None = None) -> bool:
+        """Cola imagem/print (Win+Shift+S) ou texto da área de transferência direto na página aberta (ou delega ao campo focado)."""
+        if pt_override is None:
+            fw = QApplication.focusWidget()
+            if isinstance(fw, (QLineEdit, QPlainTextEdit)):
+                fw.paste()
+                return True
+        tab = self.current_doc_tab()
+        if tab is None:
+            return False
+        if pt_override is None and tab.canvas.has_active_inline_editor() and tab.canvas._inline_widget is not None:
+            tab.canvas._inline_widget.editor.paste()
+            return True
+
+        sess = tab.session
+        cb: QClipboard = QApplication.clipboard()
+        if pt_override is not None and pt_override[1] is not None:
+            pno, pt = pt_override[0], pt_override[1]
+        elif tab.canvas._last_click_pdf is not None:
+            pno, pt = tab.canvas._last_click_pdf
+        else:
+            pno = tab.canvas.current_page
+            pg_r = sess.doc[pno].rect
+            pt = (pg_r.width * 0.25, pg_r.height * 0.25)
+
+        pno = max(0, min(sess.page_count - 1, pno))
+        pg_r = sess.doc[pno].rect
+
+        img = cb.image()
+        if not img.isNull():
+            tmp_png = str(Path(tempfile.gettempdir()) / f"edp_paste_{os.getpid()}.png")
+            img.save(tmp_png, "PNG")
+            max_w = min(pg_r.width * 0.55, max(80.0, img.width() * 0.6))
+            ratio = img.height() / max(1, img.width())
+            w = max(48.0, min(max_w, pg_r.width - 24.0))
+            h = max(24.0, w * ratio)
+            if h > pg_r.height * 0.55:
+                h = pg_r.height * 0.55
+                w = max(32.0, h / max(0.05, ratio))
+            x0 = max(10.0, min(pg_r.width - w - 10.0, pt[0]))
+            y0 = max(10.0, min(pg_r.height - h - 10.0, pt[1]))
+            rect = (round(x0, 2), round(y0, 2), round(x0 + w, 2), round(y0 + h, 2))
+            edit_engine.insert_image(sess, pno, tmp_png, rect, keep_proportion=False)
+            self.set_active_tool("edit_text")
+            self._refresh_current_document()
+            self._set_status("Imagem colada na página (clique para mover ou redimensionar • Ctrl+Z desfaz).")
+            return True
+
+        txt = cb.text()
+        if txt and txt.strip():
+            self.set_active_tool("edit_text")
+            defaults = edit_engine.detect_empty_click_defaults(sess, pno, pt)
+            edit_engine.add_text_box(
+                sess,
+                pno,
+                defaults["target_rect"],
+                txt.strip(),
+                font_family=defaults["font_family"],
+                font_size=defaults["font_size"],
+                color_rgb=defaults["color_rgb"],
+                serif=defaults["serif"],
+                monospace=defaults["monospace"],
+            )
+            self._refresh_current_document()
+            self._set_status("Texto colado na página herdando a fonte do documento (Ctrl+Z desfaz).")
+            return True
+        return False
+
+    def _apply_favorite_stamp_at(self, page_index: int, pt: tuple[float, float], stamp: dict[str, Any]) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        _, sess = req
+        pg_r = sess.doc[page_index].rect
+        w, h = 155.0, 56.0
+        x0 = max(8.0, min(pg_r.width - w - 8.0, pt[0] - w / 2.0))
+        y0 = max(8.0, min(pg_r.height - h - 8.0, pt[1] - h / 2.0))
+        rect = (x0, y0, x0 + w, y0 + h)
+        img_path = str(stamp.get("image_path") or "").strip()
+        if img_path and Path(img_path).exists():
+            annot_engine.add_stamp(sess, page_index, rect, custom_image_path=img_path, author=self.settings.author)
+        else:
+            col = stamp.get("color_rgb") or [234, 88, 12]
+            text = str(stamp.get("text") or stamp.get("name") or "CONFERIDO")
+            saved_img = annot_engine.save_custom_stamp(
+                name=str(stamp.get("name") or "Carimbo"),
+                text=text,
+                color_rgb_255=(int(col[0]), int(col[1]), int(col[2])),
+            )
+            annot_engine.add_stamp(
+                sess,
+                page_index,
+                rect,
+                custom_image_path=saved_img,
+                dynamic=bool(stamp.get("dynamic", False)),
+                author=self.settings.author,
+            )
+        self._refresh_current_document()
+        self._set_status(f"Carimbo favorito '{stamp.get('name')}' aplicado (Ctrl+Z desfaz).")
+
+    def _favorite_stamps_dialog(self) -> None:
+        dlg = FavoriteStampsDialog(self.settings, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.selected_stamp:
+            return
+        tab = self.current_doc_tab()
+        if tab is None:
+            return
+        pno = tab.canvas.current_page
+        pg_r = tab.session.doc[pno].rect
+        pt = (pg_r.width - 110.0, 80.0)
+        if tab.canvas._last_click_pdf is not None and tab.canvas._last_click_pdf[0] == pno:
+            pt = tab.canvas._last_click_pdf[1]
+        self._apply_favorite_stamp_at(pno, pt, dlg.selected_stamp)
+
+    def _smart_split_pdf_dialog(self) -> None:
+        req = self._require_session()
+        if not req:
+            return
+        dlg = SmartSplitDialog(req[1], parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        v = dlg.get_values()
+        out_dir = QFileDialog.getExistingDirectory(
+            self, "Escolher Pasta para Salvar os PDFs Renomeados", self.settings.get_last_dir("pdf")
+        )
+        if not out_dir:
+            return
+        self.settings.remember_dir(out_dir, "pdf")
+        try:
+            files = page_engine.split_pdf_smart_rename(req[1], out_dir, **v)
+            sample_names = "\n".join(f"• {Path(f).name}" for f in files[:8])
+            extra = f"\n... e mais {len(files) - 8} arquivo(s)." if len(files) > 8 else ""
+            QMessageBox.information(
+                self,
+                "Divisão Inteligente Concluída",
+                f"{len(files)} arquivo(s) PDF gerados e renomeados em:\n{out_dir}\n\n{sample_names}{extra}",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Erro ao Dividir por Nome/CPF", str(exc))
+
+    # ---- Auto-Save Periódico e Recuperação em Caso de Queda ----
+    def _configure_autosave_timer(self) -> None:
+        if not hasattr(self, "_autosave_timer"):
+            return
+        if self.settings.autosave_enabled:
+            ms = max(30, int(self.settings.autosave_interval_sec or 120)) * 1000
+            self._autosave_timer.start(ms)
+        else:
+            self._autosave_timer.stop()
+
+    @staticmethod
+    def _tab_draft_id(tab: DocumentTabWidget) -> str:
+        base = tab.session.file_path or tab.session.display_name
+        return f"tab_{abs(hash(base)) % 10_000_000}_{id(tab) % 100_000}"
+
+    def run_autosave_now(self) -> int:
+        """Grava rascunhos temporários de todas as abas PDF com alterações não salvas."""
+        if not self.settings.autosave_enabled:
+            return 0
+        saved_count = 0
+        for i in range(1, self.doc_tabs.count()):
+            w = self.doc_tabs.widget(i)
+            if isinstance(w, DocumentTabWidget) and w.session.modified:
+                try:
+                    data = w.session.doc.tobytes(garbage=1, deflate=True)
+                    write_autosave_draft(
+                        draft_id=self._tab_draft_id(w),
+                        pdf_bytes=data,
+                        original_path=w.session.file_path or "",
+                        display_name=w.session.display_name,
+                    )
+                    saved_count += 1
+                except Exception:
+                    continue
+        return saved_count
+
+    def _clear_tab_autosave(self, tab: DocumentTabWidget) -> None:
+        remove_autosave_draft(self._tab_draft_id(tab))
+
+    def _check_autosave_recovery(self) -> None:
+        drafts = list_autosave_drafts()
+        if not drafts:
+            return
+        names = "\n".join(f"• {d.get('display_name')} (salvo em {d.get('saved_at')})" for d in drafts[:6])
+        resp = QMessageBox.question(
+            self,
+            f"Recuperação Automática — {APP_NAME}",
+            f"Foram encontrados {len(drafts)} rascunho(s) de documentos não salvos da sessão anterior:\n\n"
+            f"{names}\n\nDeseja recuperar esses arquivos agora?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if resp == QMessageBox.StandardButton.Yes:
+            for d in drafts:
+                pdf_p = str(d.get("pdf_path") or "")
+                if pdf_p and Path(pdf_p).exists():
+                    sess = PDFDocumentSession.open(pdf_p, max_undo=self.settings.max_undo_steps)
+                    sess.file_path = str(d.get("original_path") or "") or None
+                    sess.modified = True
+                    self.add_document_session(sess)
+                    remove_autosave_draft(str(d.get("draft_id") or ""))
+            self._set_status(f"{len(drafts)} documento(s) recuperado(s) do auto-save.")
+        else:
+            clear_all_autosave_drafts()
 
     def _on_zoom_combo_changed(self, text: str) -> None:
         tab = self.current_doc_tab()
@@ -2477,9 +2922,14 @@ class MainWindow(QMainWindow):
         if not v["pfx_path"] or not Path(v["pfx_path"]).exists():
             QMessageBox.warning(self, "Assinar Digitalmente", "Selecione ou gere um certificado .pfx válido.")
             return
-        out, _ = QFileDialog.getSaveFileName(self, "Salvar PDF Assinado Digitalmente", f"{Path(req[1].display_name).stem}_assinado.pdf", "PDF (*.pdf)")
+        last_dir = self.settings.get_last_dir("pdf")
+        def_name = f"{Path(req[1].display_name).stem}_assinado.pdf"
+        out, _ = QFileDialog.getSaveFileName(
+            self, "Salvar PDF Assinado Digitalmente", str(Path(last_dir) / def_name) if last_dir else def_name, "PDF (*.pdf)"
+        )
         if not out:
             return
+        self.settings.remember_dir(out, "pdf")
         try:
             src = self._ensure_temp_or_saved_path(req[1])
             security_engine.sign_pdf_pkcs12(
@@ -2491,6 +2941,7 @@ class MainWindow(QMainWindow):
                 location=v["location"],
                 visible=v["visible"],
                 page_index=v["page_index"],
+                stamp_position=v.get("stamp_position", "bottom_right"),
             )
             self.open_pdf_path(out)
             QMessageBox.information(self, "Assinatura Digital", f"Documento assinado criptograficamente em:\n{out}")
@@ -2661,6 +3112,8 @@ class MainWindow(QMainWindow):
                 self.open_pdf_path(fp)
 
     def closeEvent(self, event) -> None:
+        if hasattr(self, "_autosave_timer"):
+            self._autosave_timer.stop()
         if self._update_thread is not None and self._update_thread.isRunning():
             self._update_thread.wait(1500)
         if self._tts_proc is not None and self._tts_proc.poll() is None:
@@ -2668,5 +3121,6 @@ class MainWindow(QMainWindow):
         for i in range(self.doc_tabs.count() - 1, 0, -1):
             w = self.doc_tabs.widget(i)
             if isinstance(w, DocumentTabWidget):
+                self._clear_tab_autosave(w)
                 w.session.close()
         event.accept()

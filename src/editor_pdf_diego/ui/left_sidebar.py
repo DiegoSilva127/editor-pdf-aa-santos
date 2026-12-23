@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFont, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
@@ -27,9 +29,12 @@ from editor_pdf_diego.ui.themes import get_icon, get_icon_color
 
 
 class ReorderableThumbList(QListWidget):
-    """Lista de miniaturas que suporta reordenação direta por arrastar-e-soltar (Drag-and-Drop)."""
+    """Lista de miniaturas com reordenação interna + arrastar-e-soltar de arquivos PDF/Imagem na posição exata."""
 
     order_changed = Signal(list)
+    external_files_dropped = Signal(list, int)  # (paths, insert_at_index)
+
+    SUPPORTED_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -42,10 +47,40 @@ class ReorderableThumbList(QListWidget):
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(True)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
 
+    def _extract_external_files(self, event) -> list[str]:
+        if event.source() is self or not event.mimeData().hasUrls():
+            return []
+        paths: list[str] = []
+        for url in event.mimeData().urls():
+            fp = url.toLocalFile()
+            if fp and Path(fp).is_file() and Path(fp).suffix.lower() in self.SUPPORTED_EXTS:
+                paths.append(fp)
+        return paths
+
+    def dragEnterEvent(self, event) -> None:
+        if self._extract_external_files(event):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:
+        if self._extract_external_files(event):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
     def dropEvent(self, event) -> None:
+        ext_files = self._extract_external_files(event)
+        if ext_files:
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            target_item = self.itemAt(pos)
+            insert_idx = self.row(target_item) + 1 if target_item is not None else self.count()
+            event.acceptProposedAction()
+            self.external_files_dropped.emit(ext_files, insert_idx)
+            return
         super().dropEvent(event)
         new_order = [int(self.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.count())]
         if len(new_order) == len(set(new_order)):
@@ -57,6 +92,7 @@ class LeftSidebarWidget(QWidget):
 
     page_selected = Signal(int)
     pages_reordered = Signal(list)
+    external_files_dropped = Signal(list, int)  # (paths, insert_at_index)
     document_mutated = Signal()
     add_attachment_requested = Signal()
     extract_attachment_requested = Signal(str)
@@ -95,6 +131,7 @@ class LeftSidebarWidget(QWidget):
         self.thumb_list = ReorderableThumbList()
         self.thumb_list.itemClicked.connect(self._on_thumb_clicked)
         self.thumb_list.order_changed.connect(self.pages_reordered.emit)
+        self.thumb_list.external_files_dropped.connect(self.external_files_dropped.emit)
         self._add_section(rail, "pages", "Miniaturas de Páginas", self.thumb_list)
 
         # 2. Marcadores (Bookmarks)

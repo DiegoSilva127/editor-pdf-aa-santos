@@ -654,6 +654,212 @@ def test_move_or_resize_transparent_image_preserves_alpha_and_text(tmp_path: Pat
         sess.close()
 
 
+def test_resize_text_block_reflow_and_proportional_scale_with_undo():
+    """Valida redimensionamento de caixa de texto (reflow automático de linhas + escala proporcional com Shift + Undo)."""
+    import fitz
+
+    sess = PDFDocumentSession.create_blank(pages=1)
+    try:
+        page = sess.doc[0]
+        page.draw_rect(fitz.Rect(30, 60, 560, 260), color=(0, 0, 0), width=0.8)
+        drawings_before = len(page.get_drawings())
+
+        edit_engine.add_text_box(
+            sess,
+            0,
+            (40.0, 80.0, 480.0, 102.0),
+            "Comprovante oficial de arrecadacao federal emitido para conferencia detalhada",
+            font_family="Arial",
+            font_size=10.0,
+            bold=True,
+        )
+        blks = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        assert len(blks) == 1
+        orig = blks[0]
+        orig_w = orig.rect[2] - orig.rect[0]
+        orig_h = orig.rect[3] - orig.rect[1]
+        assert orig_w > 260.0
+
+        # 1) Redimensiona caixa para mais estreita (160pt) sem escalar fonte -> deve quebrar em múltiplas linhas (reflow)
+        narrow_rect = (orig.rect[0], orig.rect[1], orig.rect[0] + 160.0, orig.rect[1] + 55.0)
+        fs_reflow = edit_engine.resize_text_block(sess, 0, orig, narrow_rect, scale_font=False)
+        assert abs(fs_reflow - orig.font_size) <= 0.2
+        assert len(page.get_drawings()) == drawings_before
+
+        blks_narrow = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        assert len(blks_narrow) == 1
+        nb = blks_narrow[0]
+        assert (nb.rect[2] - nb.rect[0]) <= 165.0
+        assert (nb.rect[3] - nb.rect[1]) > orig_h * 1.7  # quebrou em várias linhas
+        assert "arrecadacao federal" in nb.text
+
+        # 2) Redimensiona canto proporcionalmente com scale_font=True (1.5x) -> deve escalar fonte ~1.5x
+        nw = (nb.rect[2] - nb.rect[0]) * 1.5
+        nh = (nb.rect[3] - nb.rect[1]) * 1.5
+        scaled_rect = (nb.rect[0], nb.rect[1], nb.rect[0] + nw, nb.rect[1] + nh)
+        fs_scaled = edit_engine.resize_text_block(sess, 0, nb, scaled_rect, scale_font=True)
+        assert fs_scaled > orig.font_size * 1.35
+
+        # 3) Dois Ctrl+Z restauram exatamente o bloco largo original
+        assert sess.undo() is True
+        assert sess.undo() is True
+        blks_undo = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        assert len(blks_undo) == 1
+        assert (blks_undo[0].rect[2] - blks_undo[0].rect[0]) > 260.0
+    finally:
+        sess.close()
+
+
+def test_batch_move_align_and_delete_text_blocks_with_undo():
+    """Valida movimentação em lote, alinhamento múltiplo e exclusão em lote preservando bordas e Undo único."""
+    import fitz
+
+    sess = PDFDocumentSession.create_blank(pages=1)
+    try:
+        page = sess.doc[0]
+        page.draw_rect(fitz.Rect(20, 20, 560, 400), color=(0, 0, 0), width=0.8)
+        drawings_before = len(page.get_drawings())
+
+        page.insert_text((60, 80), "Campo Alpha", fontsize=10.0, fontname="helv")
+        page.insert_text((140, 120), "Campo Beta", fontsize=10.0, fontname="helv")
+        page.insert_text((210, 160), "Campo Gama", fontsize=10.0, fontname="helv")
+
+        blks = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        assert len(blks) == 3
+
+        # 1) Alinhar todos à esquerda em 1 passo
+        assert edit_engine.align_text_blocks(sess, 0, blks, mode="left") == 3
+        assert len(page.get_drawings()) == drawings_before
+        aligned = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        assert len(aligned) == 3
+        xs = [b.rect[0] for b in aligned]
+        assert max(xs) - min(xs) <= 2.0
+
+        # 2) Mover todos os 3 juntos (+40pt X, +30pt Y)
+        assert edit_engine.move_text_blocks_batch(sess, 0, aligned, dx=40.0, dy=30.0) == 3
+        moved = edit_engine.get_text_blocks(sess, 0, mode="paragraph")
+        assert len(moved) == 3
+        assert min(b.rect[0] for b in moved) >= min(xs) + 35.0
+        assert min(b.rect[1] for b in moved) >= 100.0
+
+        # 3) Excluir 2 blocos em lote e desfazer
+        assert edit_engine.delete_text_blocks_batch(sess, 0, moved[:2]) == 2
+        assert len(page.get_drawings()) == drawings_before
+        assert len(edit_engine.get_text_blocks(sess, 0, mode="paragraph")) == 1
+        assert sess.undo() is True
+        assert len(edit_engine.get_text_blocks(sess, 0, mode="paragraph")) == 3
+    finally:
+        sess.close()
+
+
+def test_smart_split_by_name_and_cpf_and_keyword(tmp_path: Path):
+    """Valida divisão inteligente renomeando cada PDF automaticamente pelo Nome e CPF/CNPJ da página."""
+    import fitz
+
+    src = tmp_path / "lote_informes.pdf"
+    doc = fitz.open()
+    entries = [
+        ("Comprovante de Rendimentos\nNome Completo\nMICHELE MOLINERO - 000001\nCPF\n361.784.148-11"),
+        ("Comprovante de Rendimentos\nFuncionário: JOAO DA SILVA\nCPF: 111.222.333-44"),
+        ("Comprovante de Rendimentos\nRazão Social: ACME COMERCIO LTDA\nCNPJ: 12.345.678/0001-99"),
+    ]
+    for txt in entries:
+        p = doc.new_page(width=595, height=842)
+        p.insert_textbox(fitz.Rect(40, 50, 520, 300), txt, fontsize=10.0)
+    doc.save(str(src))
+    doc.close()
+
+    out_dir = tmp_path / "renomeados"
+    files = page_engine.split_pdf_smart_rename(
+        str(src),
+        str(out_dir),
+        split_mode="per_n_pages",
+        pages_per_file=1,
+        naming_mode="auto_name_cpf",
+        prefix="Informe",
+    )
+    assert len(files) == 3
+    names = [Path(f).name for f in files]
+    assert any("MICHELE MOLINERO" in n and "361784148-11" in n for n in names)
+    assert any("JOAO DA SILVA" in n and "111222333-44" in n for n in names)
+    assert any("ACME COMERCIO LTDA" in n and "12345678-0001-99" in n for n in names)
+
+    # Divisão por palavra-chave (2 documentos de 2 páginas cada)
+    kw_pdf = tmp_path / "holerites_2pg.pdf"
+    doc2 = fitz.open()
+    for ptxt in (
+        "INICIO RECIBO\nFuncionário: CARLOS ALBERTO\nCPF: 555.666.777-88",
+        "Continuacao pagina 2 do recibo",
+        "INICIO RECIBO\nFuncionário: ANA PAULA\nCPF: 999.888.777-66",
+        "Continuacao pagina 2 de Ana",
+    ):
+        pg = doc2.new_page(width=595, height=842)
+        pg.insert_textbox(fitz.Rect(40, 50, 520, 300), ptxt, fontsize=10.0)
+    doc2.save(str(kw_pdf))
+    doc2.close()
+
+    kw_out = page_engine.split_pdf_smart_rename(
+        str(kw_pdf),
+        str(tmp_path / "kw_split"),
+        split_mode="keyword",
+        keyword="INICIO RECIBO",
+        naming_mode="auto_name_cpf",
+    )
+    assert len(kw_out) == 2
+    for fp in kw_out:
+        d = fitz.open(fp)
+        assert len(d) == 2
+        d.close()
+
+
+def test_digital_signature_positions_and_autosave_config(sample_pdf: Path, tmp_path: Path, monkeypatch):
+    """Valida posições do selo visual na assinatura A1 e persistência de última pasta, carimbos favoritos e auto-save."""
+    monkeypatch.setenv("EDITOR_PDF_AA_SANTOS_DATA_DIR", str(tmp_path / "appdata"))
+    from editor_pdf_diego.config import (
+        AppSettings,
+        list_autosave_drafts,
+        remove_autosave_draft,
+        write_autosave_draft,
+    )
+
+    # 1) Posições de caixa de selo visual nos 4 cantos + assinatura criptográfica íntegra
+    br = security_engine.compute_signature_box(595.0, 842.0, "bottom_right")
+    bl = security_engine.compute_signature_box(595.0, 842.0, "bottom_left")
+    tr = security_engine.compute_signature_box(595.0, 842.0, "top_right")
+    tl = security_engine.compute_signature_box(595.0, 842.0, "top_left")
+    assert br[0] > bl[0] and tr[1] > br[1] and tl[0] < tr[0]
+
+    pfx = security_engine.generate_self_signed_pkcs12("AA Santos Teste", "senha123", output_pfx_path=str(tmp_path / "a1.pfx"))
+    signed_out = str(tmp_path / "assinado_bl.pdf")
+    security_engine.sign_pdf_pkcs12(
+        str(sample_pdf),
+        signed_out,
+        pfx_path=pfx,
+        pfx_password="senha123",
+        visible=True,
+        page_index=0,
+        stamp_position="bottom_left",
+    )
+    sigs = security_engine.validate_pdf_signatures(signed_out)
+    assert len(sigs) == 1 and sigs[0].intact is True
+
+    # 2) Auto-save atômico, listagem e limpeza + memória de última pasta + carimbos favoritos
+    write_autosave_draft("draft_teste_1", sample_pdf.read_bytes(), str(sample_pdf), "Contrato.pdf")
+    drafts = list_autosave_drafts()
+    assert len(drafts) == 1 and drafts[0]["display_name"] == "Contrato.pdf"
+    remove_autosave_draft("draft_teste_1")
+    assert list_autosave_drafts() == []
+
+    st = AppSettings.load()
+    st.remember_dir(str(sample_pdf), "pdf")
+    st.remember_dir(str(tmp_path / "extrato.ofx"), "ofx")
+    st.add_favorite_stamp("CRC AA SANTOS", "CONTADOR CRC-SP 12345", (234, 88, 12), dynamic=True)
+    reloaded = AppSettings.load()
+    assert reloaded.get_last_dir("pdf") == str(sample_pdf.parent)
+    assert reloaded.get_last_dir("ofx") == str(tmp_path)
+    assert any(s["name"] == "CRC AA SANTOS" for s in reloaded.get_favorite_stamps())
+
+
 
 
 
