@@ -340,15 +340,16 @@ class OFXStatement:
 
     def balance_reconciliation(self) -> tuple[bool | None, str]:
         """Verifica se Saldo Inicial + Créditos - Débitos bate com Saldo Final (ou totais declarados)."""
+        cur_sym = "R$" if (self.currency or "BRL").upper() == "BRL" else (self.currency or "BRL").upper()
         if self.opening_balance is not None and self.closing_balance is not None:
             expected = quantize_brl(self.opening_balance + self.net_amount)
             diff = abs(expected - self.closing_balance)
             if diff <= Decimal("0.02"):
-                return (True, f"Saldo conferido (Final: R$ {format_brl(self.closing_balance)})")
+                return (True, f"Saldo conferido (Final: {cur_sym} {format_brl(self.closing_balance)})")
             return (
                 False,
-                f"Diferença de R$ {format_brl(diff)} entre calculado (R$ {format_brl(expected)}) "
-                f"e saldo final do extrato (R$ {format_brl(self.closing_balance)})",
+                f"Diferença de {cur_sym} {format_brl(diff)} entre calculado ({cur_sym} {format_brl(expected)}) "
+                f"e saldo final do extrato ({cur_sym} {format_brl(self.closing_balance)})",
             )
         if self.declared_credits is not None and self.declared_debits is not None:
             dc = abs(self.total_credits - self.declared_credits)

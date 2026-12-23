@@ -9,6 +9,7 @@ from editor_pdf_diego.core.ofx.parsers.generic import GenericStatementParser
 from editor_pdf_diego.core.ofx.parsers.itau_consolidado import ItauConsolidadoParser
 from editor_pdf_diego.core.ofx.parsers.itau_periodo import ItauExtratoPeriodoParser
 from editor_pdf_diego.core.ofx.parsers.nubank import NubankParser
+from editor_pdf_diego.core.ofx.parsers.wise import WiseParser
 
 
 def build_default_registry() -> BankParserRegistry:
@@ -19,6 +20,7 @@ def build_default_registry() -> BankParserRegistry:
     reg.register(BancoInterParser())
     reg.register(AsaasParser())
     reg.register(NubankParser())
+    reg.register(WiseParser())
     reg.register(GenericStatementParser())
     return reg
 
@@ -33,6 +35,7 @@ __all__ = [
     "BancoInterParser",
     "AsaasParser",
     "NubankParser",
+    "WiseParser",
     "GenericStatementParser",
     "DEFAULT_BANK_REGISTRY",
     "build_default_registry",

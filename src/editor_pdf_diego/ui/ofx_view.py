@@ -66,7 +66,7 @@ _ACCT_TYPES: tuple[tuple[str, str], ...] = (
     ("MONEYMRKT", "MONEYMRKT (Investimento)"),
     ("CREDITLINE", "CREDITLINE (Crédito)"),
 )
-_CURRENCIES: tuple[str, ...] = ("BRL", "USD", "EUR")
+_CURRENCIES: tuple[str, ...] = ("BRL", "USD", "EUR", "GBP")
 
 
 # ==============================================================================

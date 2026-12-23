@@ -636,3 +636,85 @@ def test_ofx_duplicate_detection_and_memo_replacement_rules():
     ]
     assert apply_memo_replacement_rules("pix transf cliente joao", rules) == "PIX cliente joao"
     assert apply_memo_replacement_rules("Pagamento Boleto Luz", rules) == "PGTO Boleto Luz"
+
+
+def test_wise_usd_statement_parser(tmp_path: Path):
+    """Valida detecção automática, colunas Entrada/Saída/Saldo, sublinhas de data/TRANSFER e ordem cronológica no extrato Wise."""
+    pdf = tmp_path / "wise_usd_10_2026.pdf"
+    doc = fitz.open()
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text((42, 78), "Wise Payments Ltd.", fontsize=10)
+    p1.insert_text((42, 94), "1st Floor, Worship Square, 65 Clifton Street, London", fontsize=8.5)
+    p1.insert_text((42, 175), "Extrato em USD", fontsize=14)
+    p1.insert_text((42, 202), "1 de outubro de 2026 [GMT-03:00] - 31 de outubro de 2026 [GMT-03:00]", fontsize=9)
+    p1.insert_text((44, 258), "Titular da Conta", fontsize=8.5)
+    p1.insert_text((303, 258), "Número da conta", fontsize=8.5)
+    p1.insert_text((431, 258), "Routing number", fontsize=8.5)
+    p1.insert_text((44, 274), "30.300.049 MATHEUS ROCHA PESSOA", fontsize=8.5)
+    p1.insert_text((303, 274), "649509518710739", fontsize=8.5)
+    p1.insert_text((431, 274), "084009519", fontsize=8.5)
+    p1.insert_text((431, 294), "Swift/BIC", fontsize=8.5)
+    p1.insert_text((431, 310), "TRWIUS35XXX", fontsize=8.5)
+    p1.insert_text((44, 376), "USD em 31 de outubro de 2026 [GMT-03:00]", fontsize=10)
+    p1.insert_text((508, 376), "0,00 USD", fontsize=10)
+
+    p1.insert_text((42, 402), "Descrição", fontsize=8)
+    p1.insert_text((391, 402), "Entrada", fontsize=8)
+    p1.insert_text((467, 402), "Saída", fontsize=8)
+    p1.insert_text((536, 402), "Valor", fontsize=8)
+
+    p1.insert_text((42, 425), "Enviou dinheiro para MATHEUS ROCHA PESSOA", fontsize=8.5)
+    p1.insert_text((452, 425), "-1.540,00", fontsize=8.5)
+    p1.insert_text((538, 425), "0,00", fontsize=8.5)
+    p1.insert_text((42, 439), "30 de outubro de 2026 | Transação: TRANSFER-2464348399", fontsize=8)
+
+    p1.insert_text((42, 456), 'Recebeu dinheiro de SABINA-TEODORA SARBU com a referência ""', fontsize=8.5)
+    p1.insert_text((388, 456), "1.540,00", fontsize=8.5)
+    p1.insert_text((524, 456), "1.540,00", fontsize=8.5)
+    p1.insert_text((42, 470), "30 de outubro de 2026 | Transação: TRANSFER-2464235482", fontsize=8)
+
+    p1.insert_text((42, 487), "Enviou dinheiro para MATHEUS ROCHA PESSOA", fontsize=8.5)
+    p1.insert_text((452, 487), "-1.500,00", fontsize=8.5)
+    p1.insert_text((538, 487), "0,00", fontsize=8.5)
+    p1.insert_text((42, 501), "16 de outubro de 2026 | Transação: TRANSFER-2437042397", fontsize=8)
+
+    p1.insert_text((42, 518), 'Recebeu dinheiro de PAYONEER 7362 com a referência "028000084863922"', fontsize=8.5)
+    p1.insert_text((388, 518), "1.500,00", fontsize=8.5)
+    p1.insert_text((524, 518), "1.500,00", fontsize=8.5)
+    p1.insert_text((42, 532), "16 de outubro de 2026 | Transação: TRANSFER-2436570997 | Referência: 028000084863922", fontsize=8)
+
+    p1.insert_text((44, 572), "A Wise Payments Limited, nome fantasia Wise, é uma Instituição de Dinheiro Eletrônico...", fontsize=7.5)
+    p1.insert_text((45, 610), "Precisa de ajuda? Visite wise.com/help", fontsize=7.5)
+    doc.save(str(pdf))
+    doc.close()
+
+    stmt = DEFAULT_BANK_REGISTRY.parse_pdf(str(pdf))
+    assert stmt.parser_id == "wise"
+    assert stmt.bank_id == "084009519"
+    assert stmt.branch_id == "TRWIUS35XXX"
+    assert stmt.acct_id == "649509518710739"
+    assert stmt.currency == "USD"
+    assert stmt.dt_start == dt.date(2026, 10, 1)
+    assert stmt.dt_end == dt.date(2026, 10, 31)
+    assert stmt.count == 4
+    assert stmt.total_credits == Decimal("3040.00")
+    assert stmt.total_debits == Decimal("3040.00")
+    assert stmt.opening_balance == Decimal("0.00")
+    assert stmt.closing_balance == Decimal("0.00")
+    ok, msg = stmt.balance_reconciliation()
+    assert ok is True and "USD" in msg
+    # Ordem cronológica ascendente
+    assert [t.date for t in stmt.transactions] == [
+        dt.date(2026, 10, 16),
+        dt.date(2026, 10, 16),
+        dt.date(2026, 10, 30),
+        dt.date(2026, 10, 30),
+    ]
+    assert "PAYONEER 7362" in stmt.transactions[0].memo
+    assert "TRANSFER-2436570997" in stmt.transactions[0].memo
+    assert '""' not in stmt.transactions[2].memo
+
+    ofx_txt = statement_to_ofx_text(stmt)
+    assert "<CURDEF>USD</CURDEF>" in ofx_txt
+    assert "<BANKID>084009519</BANKID>" in ofx_txt
+    assert "<ACCTID>649509518710739</ACCTID>" in ofx_txt
